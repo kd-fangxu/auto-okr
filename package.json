@@ -1,0 +1,76 @@
+{
+  "name": "auto-okr",
+  "version": "1.0.0",
+  "description": "AI 驱动的工作报告生成工具",
+  "author": "Auto-OKR Team",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:electron\"",
+    "dev:backend": "cd backend && python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:electron": "wait-on http://localhost:5173 && electron .",
+    "build": "npm run build:frontend && npm run build:electron",
+    "build:frontend": "cd frontend && npm run build",
+    "build:electron": "electron-builder --win --mac",
+    "build:win": "npm run build:frontend && electron-builder --win",
+    "build:mac": "npm run build:frontend && electron-builder --mac",
+    "install:all": "npm install && cd backend && pip install -r requirements.txt && cd ../frontend && npm install"
+  },
+  "build": {
+    "appId": "com.auto-okr.app",
+    "productName": "Auto-OKR",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "frontend/dist/**/*",
+      "build/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "backend/dist/auto-okr-backend.exe",
+        "to": "backend/auto-okr-backend.exe",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "backend/dist/auto-okr-backend",
+        "to": "backend/auto-okr-backend",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "backend/data",
+        "to": "backend/data"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["x64", "arm64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Auto-OKR"
+    }
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "electron": "^28.1.0",
+    "electron-builder": "^24.9.1",
+    "wait-on": "^7.2.0"
+  }
+}

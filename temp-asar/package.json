@@ -1,0 +1,6 @@
+{
+  "name": "auto-okr",
+  "version": "1.0.0",
+  "description": "AI-powered work report generator based on AgentScope",
+  "main": "electron/main.js"
+}
