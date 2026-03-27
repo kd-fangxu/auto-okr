@@ -6,7 +6,7 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:electron\"",
-    "dev:backend": "cd backend && python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "dev:backend": "cd backend && python3 -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
     "dev:frontend": "cd frontend && npm run dev",
     "dev:electron": "wait-on http://localhost:5173 && electron .",
     "build": "npm run build:frontend && npm run build:electron",
@@ -14,7 +14,7 @@
     "build:electron": "electron-builder --win --mac",
     "build:win": "npm run build:frontend && electron-builder --win",
     "build:mac": "npm run build:frontend && electron-builder --mac",
-    "install:all": "npm install && cd backend && pip install -r requirements.txt && cd ../frontend && npm install"
+    "install:all": "npm install && cd backend && pip3 install -r requirements.txt && cd ../frontend && npm install"
   },
   "build": {
     "appId": "com.auto-okr.app",
