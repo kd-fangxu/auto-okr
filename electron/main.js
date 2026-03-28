@@ -2,10 +2,12 @@ const { app, BrowserWindow, ipcMain, Menu, Tray } = require('electron')
 const path = require('path')
 const { spawn } = require('child_process')
 const http = require('http')
+const { McpServiceManager } = require('./mcp-manager.js')
 
 let mainWindow
 let tray
 let backendProcess
+let mcpManager
 const DEFAULT_PORT = 8000
 let backendPort = DEFAULT_PORT
 
@@ -300,6 +302,62 @@ app.whenReady().then(async () => {
     console.error('Backend startup failed:', error)
   }
   
+  // 初始化 MCP 管理器
+  mcpManager = new McpServiceManager(app)
+  await mcpManager.initialize()
+  
+  // 从后端获取已启用的 MCP 服务并启动
+  try {
+    const services = await fetchMcpServices()
+    for (const service of services) {
+      if (service.enabled) {
+        console.log(`[MCP] Starting service: ${service.name}`)
+        await mcpManager.startService(service)
+      }
+    }
+  } catch (error) {
+    console.error('[MCP] Failed to load MCP services:', error)
+  }
+  
+  // 注册 MCP 服务的 IPC handlers
+  ipcMain.handle('mcp:get-services', async () => {
+    try {
+      return await fetchMcpServices()
+    } catch (error) {
+      console.error('[MCP] Failed to get services:', error)
+      return []
+    }
+  })
+  
+  ipcMain.handle('mcp:start-service', async (event, serviceId) => {
+    try {
+      const services = await fetchMcpServices()
+      const service = services.find(s => s.id === serviceId)
+      if (!service) {
+        return { success: false, message: 'Service not found' }
+      }
+      return await mcpManager.startService(service)
+    } catch (error) {
+      return { success: false, message: error.message }
+    }
+  })
+  
+  ipcMain.handle('mcp:stop-service', async (event, serviceId) => {
+    try {
+      return await mcpManager.stopService(serviceId)
+    } catch (error) {
+      return { success: false, message: error.message }
+    }
+  })
+  
+  ipcMain.handle('mcp:get-status', async (event, serviceId) => {
+    try {
+      return mcpManager.getServiceStatus(serviceId)
+    } catch (error) {
+      return { running: false }
+    }
+  })
+
   createWindow()
   createTray()
 
@@ -324,4 +382,23 @@ app.on('before-quit', () => {
   if (backendProcess) {
     backendProcess.kill()
   }
+  if (mcpManager) {
+    mcpManager.stopAll()
+  }
 })
+
+async function fetchMcpServices() {
+  return new Promise((resolve, reject) => {
+    http.get(`http://127.0.0.1:${backendPort}/api/mcp-services`, (res) => {
+      let data = ''
+      res.on('data', chunk => data += chunk)
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(data))
+        } catch (e) {
+          reject(e)
+        }
+      })
+    }).on('error', reject)
+  })
+}

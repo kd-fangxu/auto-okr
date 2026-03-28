@@ -21,6 +21,10 @@
         <el-icon><Timer /></el-icon>
         <span>任务</span>
       </el-menu-item>
+      <el-menu-item index="/mcp-services">
+        <el-icon><Connection /></el-icon>
+        <span>MCP 服务</span>
+      </el-menu-item>
     </el-menu>
     <div class="sidebar-bottom">
       <el-menu :default-active="activeMenu" router>
@@ -40,6 +44,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { DataLine, FolderOpened, Document, Notebook, Timer, Connection, QuestionFilled, Setting } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const activeMenu = computed(() => route.path)

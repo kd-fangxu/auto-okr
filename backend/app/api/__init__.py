@@ -4,6 +4,7 @@ from .projects import router as projects_router
 from .templates import router as templates_router
 from .reports import router as reports_router
 from .tasks import router as tasks_router
+from .mcp_services import router as mcp_services_router
 
 router = APIRouter()
 
@@ -12,3 +13,6 @@ router.include_router(projects_router, prefix="/projects", tags=["projects"])
 router.include_router(templates_router, prefix="/templates", tags=["templates"])
 router.include_router(reports_router, prefix="/reports", tags=["reports"])
 router.include_router(tasks_router, prefix="/scheduled-tasks", tags=["tasks"])
+router.include_router(
+    mcp_services_router, prefix="/mcp-services", tags=["mcp-services"]
+)

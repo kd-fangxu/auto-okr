@@ -76,8 +76,8 @@
             新建报告
           </el-button>
         </div>
-        <el-scrollbar>
-          <template v-if="reports.length > 0">
+        <el-scrollbar v-loading="reportStore.loading">
+          <template v-if="reportStore.reports.length > 0">
             <div
               v-for="group in displayGroups"
               :key="group.key"
@@ -88,14 +88,16 @@
                 v-for="report in group.items"
                 :key="report.id"
                 class="report-item"
-                :class="{ active: currentReport?.id === report.id }"
+                :class="{ active: reportStore.currentReport?.id === report.id }"
                 @click="viewReport(report)"
                 :title="report.project_name"
               >
                 <div class="report-item-header">
-                  <el-tag size="small" :type="getTypeTag(report.type)">{{
-                    getTypeName(report.type)
-                  }}</el-tag>
+                  <el-tag
+                    size="small"
+                    :type="reportStore.getTypeTag(report.type)"
+                    >{{ reportStore.getTypeName(report.type) }}</el-tag
+                  >
                   <el-popconfirm
                     title="确定要删除吗？"
                     @confirm="deleteReport(report)"
@@ -120,7 +122,7 @@
             </div>
           </template>
           <el-empty
-            v-if="reports.length === 0"
+            v-if="reportStore.reports.length === 0"
             description="暂无报告"
             :image-size="60"
           >
@@ -142,11 +144,13 @@
         <el-button v-if="!showSidebar" size="small" @click="showSidebar = true">
           <el-icon><Expand /></el-icon>
         </el-button>
-        <div class="toolbar-right" v-if="currentReport">
-          <el-tag>{{ getTypeName(currentReport.type) }}</el-tag>
+        <div class="toolbar-right" v-if="reportStore.currentReport">
+          <el-tag>{{
+            reportStore.getTypeName(reportStore.currentReport.type)
+          }}</el-tag>
           <span class="report-info"
-            >{{ currentReport.project_name }} |
-            {{ formatDate(currentReport.created_at) }}</span
+            >{{ reportStore.currentReport.project_name }} |
+            {{ formatDate(reportStore.currentReport.created_at) }}</span
           >
           <div class="save-status-wrapper">
             <el-button
@@ -191,7 +195,7 @@
       <div class="content-body">
         <!-- 编辑器 -->
         <div class="editor-area">
-          <div v-if="generating" class="generating-overlay">
+          <div v-if="reportStore.generating" class="generating-overlay">
             <div class="generating-card">
               <!-- 旋转图标 -->
               <div class="generating-icon" :class="{ done: generateStep >= 4 }">
@@ -263,7 +267,7 @@
               <el-button
                 v-if="generateStep >= 4"
                 type="primary"
-                @click="generating = false"
+                @click="reportStore.generating = false"
               >
                 查看报告
               </el-button>
@@ -449,7 +453,7 @@
             collapse-tags-tooltip
           >
             <el-option
-              v-for="project in projects"
+              v-for="project in projectStore.projects"
               :key="project.id"
               :label="project.name"
               :value="project.id"
@@ -515,7 +519,7 @@
             style="width: 100%"
           >
             <el-option
-              v-for="template in templates"
+              v-for="template in templateStore.templates"
               :key="template.id"
               :label="template.name"
               :value="template.id"
@@ -525,7 +529,11 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="generateReport" :loading="generating">
+        <el-button
+          type="primary"
+          @click="generateReport"
+          :loading="reportStore.generating"
+        >
           开始生成
         </el-button>
       </template>
@@ -534,15 +542,25 @@
 </template>
 
 <script setup lang="ts">
+import { ref, computed, onMounted, onUnmounted, nextTick } from "vue";
+import { ElMessage } from "element-plus";
 import {
-  ref,
-  computed,
-  onMounted,
-  onActivated,
-  onUnmounted,
-  nextTick,
-} from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+  Close,
+  Plus,
+  Bottom,
+  Top,
+  RefreshRight,
+  Expand,
+  Select,
+  CopyDocument,
+  Download,
+  InfoFilled,
+  CircleCheck,
+  Delete,
+} from "@element-plus/icons-vue";
+import { useReportStore } from "../stores/report";
+import { useProjectStore } from "../stores/project";
+import { useTemplateStore } from "../stores/template";
 
 defineOptions({
   name: "Reports",
@@ -550,15 +568,12 @@ defineOptions({
 
 import Vditor from "vditor";
 import "vditor/dist/index.css";
-import api from "../api";
 
-const projects = ref<any[]>([]);
-const templates = ref<any[]>([]);
-const reports = ref<any[]>([]);
-const currentReport = ref<any>(null);
-const generating = ref(false);
+const reportStore = useReportStore();
+const projectStore = useProjectStore();
+const templateStore = useTemplateStore();
+
 const generateStep = ref(0);
-const generateStatusText = ref("");
 const generateLogs = ref<any[]>([]);
 const dialogVisible = ref(false);
 const showSidebar = ref(true);
@@ -595,7 +610,7 @@ const displayGroups = computed(() => {
     todayStart - (day - 1) * 24 * 60 * 60 * 1000,
   ).getTime();
 
-  let sortedReports = [...reports.value].sort((a, b) => {
+  let sortedReports = [...reportStore.reports].sort((a, b) => {
     const ta = new Date(a.created_at).getTime();
     const tb = new Date(b.created_at).getTime();
     return sortOrder.value === "desc" ? tb - ta : ta - tb;
@@ -648,24 +663,6 @@ const removeAuthor = (idx: number) => {
   form.value.authors.splice(idx, 1);
 };
 
-const getTypeTag = (type: string) => {
-  const map: Record<string, string> = {
-    daily: "success",
-    weekly: "warning",
-    monthly: "danger",
-  };
-  return map[type] || "info";
-};
-
-const getTypeName = (type: string) => {
-  const map: Record<string, string> = {
-    daily: "日报",
-    weekly: "周报",
-    monthly: "月报",
-  };
-  return map[type] || type;
-};
-
 const formatDate = (dateStr: string) => {
   if (!dateStr) return "";
   // 返回 YYYY-MM-DD HH:mm
@@ -682,12 +679,6 @@ const initEditor = () => {
   vditor = new Vditor(editorRef.value!, {
     height: "100%",
     mode: "wysiwyg",
-    ctrl: {
-      s: () => {
-        // Vditor 内部也有快捷键拦截，确保在这里也调用保存
-        if (currentReport.value) saveContent();
-      },
-    },
     toolbar: [
       "headings",
       "bold",
@@ -730,14 +721,11 @@ const fetchData = async () => {
       params.end_date = searchParams.value.dateRange[1];
     }
 
-    const [p, t, r] = await Promise.all([
-      api.get("/projects"),
-      api.get("/templates"),
-      api.get("/reports", { params }),
+    await Promise.all([
+      projectStore.fetchProjects(),
+      templateStore.fetchTemplates(),
+      reportStore.fetchReports(params),
     ]);
-    projects.value = p.data;
-    templates.value = t.data;
-    reports.value = r.data;
 
     await nextTick();
     checkDefaultSelection();
@@ -751,13 +739,14 @@ const handleSearch = () => {
 };
 
 const checkDefaultSelection = () => {
-  if (reports.value.length > 0) {
-    viewReport(reports.value[0]);
+  if (reportStore.reports.length > 0) {
+    viewReport(reportStore.reports[0]);
   } else {
     // 检查是否有搜索过滤条件
     const hasSearchFilter =
       searchParams.value.type ||
-      (searchParams.value.dateRange && searchParams.value.dateRange.length === 2);
+      (searchParams.value.dateRange &&
+        searchParams.value.dateRange.length === 2);
 
     if (hasSearchFilter) {
       // 有搜索过滤条件但无结果，重置搜索条件并重新获取数据
@@ -772,7 +761,8 @@ const checkDefaultSelection = () => {
 
 const showGenerateDialog = () => {
   form.value = {
-    project_ids: projects.value.length > 0 ? [projects.value[0].id] : [],
+    project_ids:
+      projectStore.projects.length > 0 ? [projectStore.projects[0].id] : [],
     template_id: null,
     type: "weekly",
     start_date: "",
@@ -800,7 +790,7 @@ const onTypeChange = (type: string) => {
   }
   form.value.start_date = startDate;
   form.value.end_date = endDate;
-  const matched = templates.value.find((t: any) => t.type === type);
+  const matched = templateStore.templates.find((t: any) => t.type === type);
   if (matched) form.value.template_id = matched.id;
 };
 
@@ -822,7 +812,6 @@ const generateReport = async () => {
     return;
   }
 
-  generating.value = true;
   generateStep.value = 0;
   generateLogs.value = [];
   dialogVisible.value = false;
@@ -845,7 +834,7 @@ const generateReport = async () => {
     addLog("info", "正在调用 AI 模型生成报告...");
     addLog("info", "请稍候，这可能需要几秒钟...");
 
-    const { data } = await api.post("/reports/generate", form.value);
+    const data = await reportStore.generateReport(form.value);
 
     addLog("success", "AI 生成完成");
 
@@ -859,19 +848,15 @@ const generateReport = async () => {
     generateStep.value = 4;
     addLog("success", "全部完成！");
 
-    currentReport.value = data;
+    reportStore.setCurrentReport(data);
     generateDetail.value = data.detail;
     showDetail.value = true;
     if (vditor) vditor.setValue(data.content);
-
-    ElMessage.success("报告生成成功");
-    await fetchData();
   } catch (error: any) {
     addLog(
       "error",
       `生成失败: ${error.response?.data?.detail || error.message}`,
     );
-    ElMessage.error(error.response?.data?.detail || "生成失败");
   }
 };
 
@@ -886,7 +871,7 @@ const toggleDetail = () => {
 };
 
 const viewReport = async (row: any) => {
-  currentReport.value = row;
+  reportStore.setCurrentReport(row);
   if (vditor) vditor.setValue(row.content);
 
   // 获取报告详情
@@ -897,7 +882,7 @@ const viewReport = async (row: any) => {
   } else {
     // 从 API 获取完整报告详情
     try {
-      const { data } = await api.get(`/reports/${row.id}`);
+      const data = await reportStore.fetchReportDetail(row.id);
       generateDetail.value = data.detail || null;
     } catch (error) {
       generateDetail.value = null;
@@ -906,22 +891,21 @@ const viewReport = async (row: any) => {
 };
 
 const copyContent = () => {
-  if (currentReport.value?.content) {
-    navigator.clipboard.writeText(currentReport.value.content);
+  if (reportStore.currentReport?.content) {
+    navigator.clipboard.writeText(reportStore.currentReport.content);
     ElMessage.success("已复制到剪贴板");
   }
 };
 
 const saveContent = async () => {
-  if (!currentReport.value || !vditor) return;
+  if (!reportStore.currentReport || !vditor) return;
   saveStatus.value = "saving";
   try {
     const newContent = vditor.getValue();
-    await api.put(`/reports/${currentReport.value.id}`, {
-      content: newContent,
-    });
-    // 更新本地状态中的 content 以保持同步
-    currentReport.value.content = newContent;
+    await reportStore.updateReportContent(
+      reportStore.currentReport.id,
+      newContent,
+    );
     saveStatus.value = "saved";
     setTimeout(() => {
       if (saveStatus.value === "saved") saveStatus.value = "idle";
@@ -933,14 +917,14 @@ const saveContent = async () => {
 };
 
 const downloadReport = () => {
-  if (currentReport.value?.content) {
-    const blob = new Blob([currentReport.value.content], {
+  if (reportStore.currentReport?.content) {
+    const blob = new Blob([reportStore.currentReport.content], {
       type: "text/markdown",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `report_${currentReport.value.id}.md`;
+    a.download = `report_${reportStore.currentReport.id}.md`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -948,16 +932,13 @@ const downloadReport = () => {
 
 const deleteReport = async (row: any) => {
   try {
-    await api.delete(`/reports/${row.id}`);
-    ElMessage.success("删除成功");
-    if (currentReport.value?.id === row.id) {
-      currentReport.value = null;
+    await reportStore.deleteReport(row.id);
+    if (reportStore.currentReport === null) {
       generateDetail.value = null;
       if (vditor) vditor.setValue("");
     }
-    await fetchData();
   } catch (error) {
-    ElMessage.error("删除失败");
+    // Store already handles error message
   }
 };
 
@@ -1005,92 +986,41 @@ const saveLocalState = () => {
   }
 };
 
-// 监听状态变化并保存
-import { watch } from "vue";
-watch(
-  [showSidebar, showDetail, searchParams, sortOrder],
-  () => {
-    saveLocalState();
-  },
-  { deep: true },
-);
-// 拖拽调整宽度/高度
-let isResizing = false;
 const startResize = (e: MouseEvent) => {
-  isResizing = true;
-  const isVertical = window.innerWidth <= 768;
-  const startX = e.clientX;
-  const startY = e.clientY;
-  const panel = document.querySelector<HTMLElement>(".side-panel")!;
-  const startWidth = panel.offsetWidth;
-  const startHeight = panel.offsetHeight;
+  const panel = document.querySelector<HTMLElement>(".side-panel");
+  if (!panel) return;
 
-  const onMouseMove = (e: MouseEvent) => {
-    if (!isResizing) return;
-    if (isVertical) {
-      const delta = e.clientY - startY;
-      const newHeight = Math.max(
-        100,
-        Math.min(window.innerHeight * 0.8, startHeight + delta),
-      );
-      panel.style.height = newHeight + "px";
-    } else {
-      const delta = e.clientX - startX;
-      const newWidth = Math.max(200, Math.min(500, startWidth + delta));
-      panel.style.width = newWidth + "px";
+  const startX = e.clientX;
+  const startWidth = panel.offsetWidth;
+
+  const onMouseMove = (moveEvent: MouseEvent) => {
+    const newWidth = startWidth + (moveEvent.clientX - startX);
+    if (newWidth > 200 && newWidth < 600) {
+      panel.style.width = `${newWidth}px`;
     }
   };
+
   const onMouseUp = () => {
-    isResizing = false;
     document.removeEventListener("mousemove", onMouseMove);
     document.removeEventListener("mouseup", onMouseUp);
     saveLocalState();
   };
+
   document.addEventListener("mousemove", onMouseMove);
   document.addEventListener("mouseup", onMouseUp);
 };
 
-let initialized = false;
-
-const handleKeydown = (e: KeyboardEvent) => {
-  // 拦截 Ctrl+S / Cmd+S 触发保存
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-    e.preventDefault();
-    if (currentReport.value && vditor) {
-      saveContent();
-    }
-    return;
-  }
-
-  // 拦截 Ctrl+N / Cmd+N 触发新建
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
-    e.preventDefault();
-    if (!dialogVisible.value) {
-      showGenerateDialog();
-    }
-  }
-};
-
 onMounted(() => {
-  console.log("[Reports] onMounted triggered, initialized:", initialized);
-  window.addEventListener("keydown", handleKeydown);
-  if (!initialized) {
-    loadLocalState();
-    nextTick(() => initEditor());
-    fetchData();
-    initialized = true;
-  }
+  loadLocalState();
+  initEditor();
+  fetchData();
 });
 
 onUnmounted(() => {
-  window.removeEventListener("keydown", handleKeydown);
-});
-
-onActivated(() => {
-  console.log("[Reports] onActivated triggered");
-  // 组件被激活时，默认选中最新报告或提醒
-  if (initialized) {
-    checkDefaultSelection();
+  saveLocalState();
+  if (vditor) {
+    vditor.destroy();
+    vditor = null;
   }
 });
 </script>
@@ -1098,125 +1028,40 @@ onActivated(() => {
 <style scoped>
 .reports-container {
   display: flex;
-  height: calc(100vh - 32px); /* 适配新的布局高度 */
-  background: var(--bg-card);
-  border-left: none; /* 移除左侧边框以贴合侧边栏 */
-  border-top: none;
-  border-bottom: none;
-  border-right: none;
-  border-radius: 0; /* 移除圆角以贴合侧边栏 */
+  height: calc(100vh - 32px);
+  margin: 0;
+  background: var(--bg-main);
+  position: relative;
   overflow: hidden;
-}
-
-/* 响应式调整分栏为上下布局 */
-@media (max-width: 768px) {
-  .reports-container {
-    flex-direction: column;
-  }
-  .side-panel {
-    width: 100% !important;
-    max-width: none;
-    height: 40%;
-    border-right: none;
-    border-bottom: 1px solid var(--border-color);
-  }
-  .resizer {
-    width: 100%;
-    height: 4px;
-    cursor: row-resize;
-  }
-  .content-body {
-    flex-direction: column;
-  }
-  /* Drawer 会自动处理响应式，无需在此设置 */
 }
 
 /* 左侧面板 */
 .side-panel {
-  width: 280px;
+  width: 320px;
   min-width: 200px;
-  max-width: 500px;
-  background: var(--bg-secondary);
+  background: var(--bg-card);
+  border-right: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border-color);
-  transition: width 0.2s;
+  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  z-index: 10;
 }
+
 .side-panel.collapsed {
   width: 0;
   min-width: 0;
-  overflow: hidden;
   border-right: none;
+  overflow: hidden;
 }
 
 .panel-header {
+  padding: 16px;
+  border-bottom: 1px solid var(--border-color);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px 12px;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  font-size: 14px;
-  font-weight: 600;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.panel-toolbar {
-  padding: 12px;
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.search-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.filter-inputs {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.filter-type {
-  width: 90px;
+  font-weight: 500;
   flex-shrink: 0;
-}
-
-.filter-date {
-  flex: 1;
-  min-width: 0 !important;
-}
-
-/* 覆盖日期选择器内部输入框的最小宽度限制 */
-:deep(.filter-date.el-date-editor) {
-  --el-date-editor-daterange-width: 100%;
-}
-:deep(.filter-date .el-range-input) {
-  width: 40%;
-}
-
-.filter-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.icon-btn {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.refresh-btn {
-  padding: 8px;
-}
-
-.generate-btn {
-  width: 100%;
 }
 
 .panel-content {
@@ -1226,61 +1071,121 @@ onActivated(() => {
   overflow: hidden;
 }
 
+.panel-toolbar {
+  padding: 12px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-main);
+}
+
+.search-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.filter-inputs {
+  display: flex;
+  gap: 8px;
+}
+
+.filter-type {
+  width: 80px;
+  flex-shrink: 0;
+}
+
+.filter-date {
+  flex: 1;
+  width: auto !important;
+}
+
+.filter-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.icon-btn {
+  padding: 0 8px;
+  flex: 1;
+  justify-content: center;
+}
+
+.icon-btn span {
+  margin-left: 4px;
+}
+
+.generate-btn {
+  width: 100%;
+}
+
+/* 报告列表 */
 .report-group {
-  margin-bottom: 8px;
+  margin-bottom: 16px;
 }
 
 .group-title {
+  padding: 8px 16px;
   font-size: 12px;
-  font-weight: 600;
   color: var(--text-muted);
-  padding: 8px 12px;
-  background: var(--bg-primary);
+  background: var(--bg-main);
   position: sticky;
   top: 0;
   z-index: 1;
-  border-bottom: 1px solid var(--border-color);
-  border-top: 1px solid var(--border-color);
-}
-
-.report-group:first-child .group-title {
-  border-top: none;
 }
 
 .report-item {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-color);
+  padding: 12px 16px;
   cursor: pointer;
-  transition: background 0.15s;
+  border-bottom: 1px solid var(--border-color);
+  transition: all 0.2s;
 }
+
 .report-item:hover {
-  background: var(--bg-tertiary);
+  background: var(--bg-hover);
 }
+
 .report-item.active {
-  background: rgba(88, 166, 255, 0.1);
+  background: var(--bg-active);
   border-left: 3px solid var(--accent-primary);
+  padding-left: 13px;
 }
 
 .report-item-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  margin-bottom: 8px;
+}
+
+.report-item-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
   margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.report-item-date {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .delete-btn {
   width: 24px;
   height: 24px;
+  padding: 0;
   border: none;
-  border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s ease;
+  border-radius: 4px;
   opacity: 0;
+  transition: all 0.2s;
 }
 
 .report-item:hover .delete-btn {
@@ -1288,35 +1193,28 @@ onActivated(() => {
 }
 
 .delete-btn:hover {
-  background: rgba(248, 81, 73, 0.2);
   color: var(--accent-danger);
+  background: rgba(207, 34, 46, 0.1);
 }
 
-.delete-btn:active {
-  transform: scale(0.9);
-}
-.report-item-title {
-  font-size: 13px;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 500;
-}
-.report-item-date {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 2px;
+/* 调整 el-tag 样式使其更紧凑 */
+:deep(.el-tag--small) {
+  padding: 0 6px;
+  height: 20px;
+  line-height: 18px;
 }
 
-/* 拖拽分割线 */
+/* 拖拽条 */
 .resizer {
   width: 4px;
   cursor: col-resize;
-  background: var(--border-color);
-  transition: background 0.15s;
+  background: transparent;
+  transition: background 0.2s;
+  z-index: 20;
 }
-.resizer:hover {
+
+.resizer:hover,
+.resizer:active {
   background: var(--accent-primary);
 }
 
@@ -1325,324 +1223,242 @@ onActivated(() => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  background: var(--bg-primary);
+  min-width: 0;
+  background: var(--bg-card);
 }
 
 .content-toolbar {
+  height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-color);
   display: flex;
   align-items: center;
-  padding: 8px 12px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
-  gap: 8px;
+  justify-content: space-between;
+  background: var(--bg-card);
   flex-shrink: 0;
 }
+
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-left: auto;
+  gap: 12px;
 }
+
 .report-info {
+  font-size: 13px;
   color: var(--text-muted);
-  font-size: 12px;
 }
 
-.save-status-wrapper {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  position: relative;
-}
-
-.save-msg {
-  font-size: 12px;
-  animation: fadeIn 0.3s ease;
-  white-space: nowrap;
-}
-
-.save-msg.success {
-  color: var(--accent-success);
-}
-
-.save-msg.error {
-  color: var(--accent-danger);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* 内容区域 */
 .content-body {
   flex: 1;
   display: flex;
   overflow: hidden;
+  position: relative;
 }
 
 .editor-area {
   flex: 1;
-  display: flex;
-  flex-direction: column;
+  height: 100%;
   position: relative;
-  overflow: hidden;
+  min-width: 0;
 }
 
 .editor-wrapper {
-  flex: 1;
-  overflow: hidden;
+  height: 100%;
 }
 
-/* 详情抽屉覆盖样式 */
-:deep(.detail-drawer) {
-  background: var(--bg-secondary) !important;
-  border-left: 1px solid var(--border-color);
-}
-
-:deep(.detail-drawer .el-drawer__header) {
-  margin-bottom: 0;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-color);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-:deep(.detail-drawer .el-drawer__body) {
+/* 详情面板 */
+.detail-drawer :deep(.el-drawer__body) {
   padding: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
 }
 
 .detail-content {
-  flex: 1;
-  padding: 16px 20px;
+  padding: 0 20px 20px;
 }
 
 .detail-item {
   display: flex;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
   font-size: 13px;
+  align-items: center;
 }
+
 .detail-item .label {
   color: var(--text-muted);
-  width: 70px;
+  width: 80px;
   flex-shrink: 0;
-}
-.detail-item .mono {
-  font-family: monospace;
-  font-size: 12px;
-  word-break: break-all;
-  color: var(--text-secondary);
-}
-
-.commits-list {
-  max-height: 300px;
-  overflow-y: auto;
-}
-
-/* 项目分组 */
-.projects-commits {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
 }
 
 .project-group {
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  overflow: hidden;
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.project-group:last-child {
+  border-bottom: none;
 }
 
 .project-group-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 12px;
-  background: var(--bg-tertiary);
-  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 8px;
 }
 
 .project-name {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
 .project-path {
-  padding: 6px 12px;
   font-size: 11px;
   color: var(--text-muted);
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 12px;
+  padding: 4px 8px;
+  background: var(--bg-main);
+  border-radius: 4px;
+  word-break: break-all;
 }
 
-.no-commits {
-  padding: 12px;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.author-tag-small {
-  margin-right: 4px;
-  background: rgba(88, 166, 255, 0.2) !important;
-  color: var(--accent-primary) !important;
-  border: none !important;
+.commits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .commit-item {
-  padding: 8px;
-  border-bottom: 1px solid var(--border-color);
   font-size: 12px;
+  padding: 8px;
+  background: var(--bg-main);
+  border-radius: 4px;
 }
-.commit-item:last-child {
-  border-bottom: none;
-}
+
 .commit-date {
   color: var(--text-muted);
-  margin-bottom: 2px;
-}
-.commit-message {
-  color: var(--text-primary);
-  margin-bottom: 2px;
-}
-.commit-hash {
-  color: var(--accent-primary);
-  font-family: monospace;
-}
-
-.code-block {
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  padding: 10px;
-  font-size: 12px;
-  font-family: monospace;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 200px;
-  overflow-y: auto;
-  margin: 0;
-  color: var(--text-secondary);
-}
-
-.prompt-section {
-  margin-bottom: 12px;
-}
-.prompt-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
+  font-size: 11px;
   margin-bottom: 4px;
 }
 
-/* 调用日志 */
-.logs-list {
-  max-height: 400px;
-  overflow-y: auto;
-  font-family: monospace;
+.commit-message {
+  color: var(--text-primary);
+  line-height: 1.4;
+  margin-bottom: 4px;
+}
+
+.commit-hash {
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.no-commits {
   font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 12px;
+}
+
+.code-block {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 12px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+
+.prompt-section {
+  margin-bottom: 16px;
+}
+
+.prompt-label {
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+}
+
+.logs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .log-item {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  padding: 4px 8px;
+  border-radius: 3px;
 }
 
-.log-item:last-child {
-  border-bottom: none;
+.log-item.error {
+  color: #f85149;
+  background: rgba(248, 81, 73, 0.1);
+}
+
+.log-item.success {
+  color: #3fb950;
 }
 
 .log-time {
   color: var(--text-muted);
-  flex-shrink: 0;
-  width: 70px;
+  margin-right: 8px;
 }
 
 .log-step {
-  color: var(--accent-primary);
-  flex-shrink: 0;
-  width: 60px;
+  font-weight: 500;
+  margin-right: 8px;
 }
 
-.log-message {
-  color: var(--text-primary);
-  word-break: break-all;
-}
-
-.log-item.success .log-message {
-  color: var(--accent-success);
-}
-
-.log-item.error .log-message {
-  color: var(--accent-danger);
-}
-
-.log-item.warning .log-message {
-  color: var(--accent-warning);
-}
-
-.log-item.info .log-message {
-  color: var(--text-secondary);
-}
-
-/* 生成进度覆盖层 */
+/* 生成中动画覆盖层 */
 .generating-overlay {
   position: absolute;
-  inset: 0;
-  background: rgba(13, 17, 23, 0.95);
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.8);
+  z-index: 100;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 10;
   backdrop-filter: blur(4px);
 }
 
 .generating-card {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  padding: 40px;
+  width: 400px;
+  background: #fff;
   border-radius: 12px;
-  width: 480px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+  padding: 32px;
   text-align: center;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
-}
-
-/* 旋转图标 */
-.generating-icon {
-  width: 60px;
-  height: 60px;
-  margin: 0 auto 20px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
 }
 
-.generating-icon.done .success-icon {
-  font-size: 48px;
-  color: var(--accent-success);
-  animation: popIn 0.3s ease;
+.generating-icon {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 16px;
 }
 
-@keyframes popIn {
-  0% {
-    transform: scale(0);
-  }
-  70% {
-    transform: scale(1.2);
-  }
-  100% {
-    transform: scale(1);
-  }
+.generating-icon.done {
+  color: #67c23a;
+}
+
+.success-icon {
+  font-size: 64px;
 }
 
 .spinner {
   animation: rotate 2s linear infinite;
-  width: 48px;
-  height: 48px;
+  width: 64px;
+  height: 64px;
 }
 
 .spinner .path {
@@ -1674,185 +1490,170 @@ onActivated(() => {
 
 .generating-title {
   font-size: 18px;
-  font-weight: 600;
-  color: var(--text-primary);
-  margin: 0 0 24px;
+  font-weight: 500;
+  margin-bottom: 24px;
 }
 
-/* 进度步骤 */
 .progress-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  width: 100%;
   margin-bottom: 24px;
-  text-align: left;
 }
 
 .progress-step {
   display: flex;
   gap: 12px;
-  min-height: 40px;
+  text-align: left;
+  position: relative;
+  padding-bottom: 20px;
+}
+
+.progress-step:last-child {
+  padding-bottom: 0;
 }
 
 .step-indicator {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: 20px;
-  flex-shrink: 0;
 }
 
 .step-dot {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--bg-tertiary);
-  border: 2px solid var(--border-color);
-  transition: all 0.3s;
-  flex-shrink: 0;
-}
-
-.progress-step.current .step-dot {
-  background: var(--accent-primary);
-  border-color: var(--accent-primary);
-  box-shadow: 0 0 0 4px rgba(88, 166, 255, 0.2);
-  animation: pulse 1.5s infinite;
-}
-
-.progress-step.done .step-dot {
-  background: var(--accent-success);
-  border-color: var(--accent-success);
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 4px rgba(88, 166, 255, 0.2);
-  }
-  50% {
-    box-shadow: 0 0 0 8px rgba(88, 166, 255, 0.1);
-  }
+  background: #e4e7ed;
+  z-index: 1;
 }
 
 .step-line {
   width: 2px;
   flex: 1;
-  background: var(--border-color);
+  background: #e4e7ed;
   margin: 4px 0;
-  transition: background 0.3s;
+}
+
+.progress-step.done .step-dot {
+  background: #67c23a;
 }
 
 .progress-step.done .step-line {
-  background: var(--accent-success);
+  background: #67c23a;
+}
+
+.progress-step.active .step-dot {
+  background: var(--accent-primary);
+  box-shadow: 0 0 0 4px rgba(64, 158, 255, 0.2);
 }
 
 .step-content {
-  flex: 1;
-  padding-bottom: 12px;
+  display: flex;
+  flex-direction: column;
 }
 
 .step-name {
   font-size: 14px;
-  color: var(--text-muted);
-  transition: color 0.3s;
+  font-weight: 500;
+  color: #909399;
 }
 
-.progress-step.current .step-name,
+.progress-step.active .step-name {
+  color: var(--accent-primary);
+}
+
 .progress-step.done .step-name {
-  color: var(--text-primary);
+  color: #303133;
 }
 
 .step-desc {
-  display: block;
   font-size: 12px;
-  color: var(--accent-primary);
-  margin-top: 2px;
-}
-
-/* 实时日志 */
-.generating-logs {
-  background: var(--bg-tertiary);
-  border-radius: 6px;
-  padding: 12px;
-  max-height: 150px;
-  overflow-y: auto;
-  text-align: left;
-  margin-bottom: 20px;
-}
-
-.gen-log-item {
-  display: flex;
-  gap: 8px;
-  font-size: 12px;
-  padding: 4px 0;
-  animation: fadeIn 0.3s ease;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(-5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.gen-log-time {
-  color: var(--text-muted);
-  font-family: monospace;
-  flex-shrink: 0;
-}
-
-.gen-log-msg {
-  color: var(--text-secondary);
-}
-
-.gen-log-item.success .gen-log-msg {
-  color: var(--accent-success);
-}
-
-.gen-log-item.error .gen-log-msg {
-  color: var(--accent-danger);
-}
-
-.form-tip {
-  font-size: 12px;
-  color: var(--text-muted);
+  color: #909399;
   margin-top: 4px;
 }
 
-/* 提交人输入 */
+.generating-logs {
+  width: 100%;
+  max-height: 120px;
+  overflow-y: auto;
+  background: #f8f9fa;
+  border-radius: 6px;
+  padding: 12px;
+  text-align: left;
+  margin-bottom: 24px;
+}
+
+.gen-log-item {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  margin-bottom: 4px;
+}
+
+.gen-log-time {
+  color: #909399;
+  margin-right: 8px;
+}
+
+.gen-log-msg {
+  color: #606266;
+}
+
+.gen-log-item.success .gen-log-msg {
+  color: #67c23a;
+}
+
+.gen-log-item.error .gen-log-msg {
+  color: #f56c6c;
+}
+
+/* 对话框内样式 */
 .authors-input {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  padding: 4px 8px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  min-height: 32px;
 }
 
 .author-tag {
-  background: rgba(88, 166, 255, 0.2) !important;
-  color: var(--accent-primary) !important;
-  border: none !important;
+  margin-bottom: 4px;
 }
 
-.authors-input .el-input__wrapper {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+.form-tip {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-top: 4px;
 }
 
-:deep(.el-collapse-item__header) {
-  font-size: 13px;
-  font-weight: 600;
+.save-status-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-:deep(.el-collapse-item__content) {
-  padding-bottom: 10px;
+
+.save-msg {
+  font-size: 12px;
+  animation: fadeInOut 3s forwards;
+}
+
+.save-msg.success {
+  color: #3fb950;
+}
+
+.save-msg.error {
+  color: #f85149;
+}
+
+@keyframes fadeInOut {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 </style>

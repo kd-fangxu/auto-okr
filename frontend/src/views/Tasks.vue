@@ -8,12 +8,12 @@
       </el-button>
     </div>
 
-    <el-card>
-      <el-table :data="tasks" style="width: 100%">
+    <el-card v-loading="taskStore.loading">
+      <el-table :data="taskStore.tasks" style="width: 100%">
         <el-table-column prop="name" label="任务名称" />
         <el-table-column prop="type" label="类型" width="100">
           <template #default="{ row }">
-            <el-tag :type="getTypeTag(row.type)">{{ getTypeName(row.type) }}</el-tag>
+            <el-tag :type="taskStore.getTypeTag(row.type)">{{ taskStore.getTypeName(row.type) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="cron_expression" label="Cron 表达式" width="150" />
@@ -22,7 +22,7 @@
           <template #default="{ row }">
             <el-switch
               v-model="row.enabled"
-              @change="toggleTask(row)"
+              @change="taskStore.toggleTask(row)"
             />
           </template>
         </el-table-column>
@@ -81,7 +81,7 @@
             collapse-tags-tooltip
           >
             <el-option
-              v-for="project in projects"
+              v-for="project in projectStore.projects"
               :key="project.id"
               :label="project.name"
               :value="project.id"
@@ -113,7 +113,7 @@
         <el-form-item label="选择模板">
           <el-select v-model="form.template_id" placeholder="选择模板" style="width: 100%">
             <el-option
-              v-for="template in templates"
+              v-for="template in templateStore.templates"
               :key="template.id"
               :label="template.name"
               :value="template.id"
@@ -141,11 +141,15 @@ export default {
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import api from '../api'
+import { Plus, VideoPlay, Edit, Delete } from '@element-plus/icons-vue'
+import { useTaskStore } from '../stores/task'
+import { useProjectStore } from '../stores/project'
+import { useTemplateStore } from '../stores/template'
 
-const tasks = ref([])
-const projects = ref([])
-const templates = ref([])
+const taskStore = useTaskStore()
+const projectStore = useProjectStore()
+const templateStore = useTemplateStore()
+
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const editId = ref<number | null>(null)
@@ -173,24 +177,6 @@ const removeAuthor = (idx: number) => {
   form.value.authors.splice(idx, 1)
 }
 
-const getTypeTag = (type: string) => {
-  const map: Record<string, string> = {
-    daily: 'success',
-    weekly: 'warning',
-    monthly: 'danger',
-  }
-  return map[type] || 'info'
-}
-
-const getTypeName = (type: string) => {
-  const map: Record<string, string> = {
-    daily: '日报',
-    weekly: '周报',
-    monthly: '月报',
-  }
-  return map[type] || type
-}
-
 const setCron = (type: string) => {
   const cronMap: Record<string, string> = {
     daily: '0 18 * * *',
@@ -202,14 +188,11 @@ const setCron = (type: string) => {
 
 const fetchData = async () => {
   try {
-    const [tasksRes, projectsRes, templatesRes] = await Promise.all([
-      api.get('/scheduled-tasks'),
-      api.get('/projects'),
-      api.get('/templates'),
+    await Promise.all([
+      taskStore.fetchTasks(),
+      projectStore.fetchProjects(),
+      templateStore.fetchTemplates(),
     ])
-    tasks.value = tasksRes.data
-    projects.value = projectsRes.data
-    templates.value = templatesRes.data
   } catch (error) {
     ElMessage.error('获取数据失败')
   }
@@ -248,26 +231,13 @@ const editTask = (row: any) => {
 const submitForm = async () => {
   try {
     if (isEdit.value && editId.value) {
-      await api.put(`/scheduled-tasks/${editId.value}`, form.value)
-      ElMessage.success('更新成功')
+      await taskStore.updateTask(editId.value, form.value)
     } else {
-      await api.post('/scheduled-tasks', form.value)
-      ElMessage.success('创建成功')
+      await taskStore.addTask(form.value as any)
     }
     dialogVisible.value = false
-    fetchData()
   } catch (error: any) {
-    ElMessage.error(error.response?.data?.detail || '操作失败')
-  }
-}
-
-const toggleTask = async (row: any) => {
-  try {
-    await api.put(`/scheduled-tasks/${row.id}`, { enabled: row.enabled })
-    ElMessage.success(row.enabled ? '已启用' : '已禁用')
-  } catch (error) {
-    ElMessage.error('操作失败')
-    row.enabled = !row.enabled
+    // Error already handled by store
   }
 }
 
@@ -276,9 +246,7 @@ const runNow = async (row: any) => {
     await ElMessageBox.confirm('确定要立即执行这个任务吗？', '提示', {
       type: 'warning',
     })
-    await api.post(`/scheduled-tasks/${row.id}/run`)
-    ElMessage.success('任务已执行')
-    fetchData()
+    await taskStore.runNow(row.id)
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error('执行失败')
@@ -291,9 +259,7 @@ const deleteTask = async (row: any) => {
     await ElMessageBox.confirm('确定要删除这个任务吗？', '提示', {
       type: 'warning',
     })
-    await api.delete(`/scheduled-tasks/${row.id}`)
-    ElMessage.success('删除成功')
-    fetchData()
+    await taskStore.deleteTask(row.id)
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error('删除失败')

@@ -27,6 +27,11 @@ const routes = [
     component: () => import('../views/Tasks.vue'),
   },
   {
+    path: '/mcp-services',
+    name: 'McpServices',
+    component: () => import('../views/McpServices.vue'),
+  },
+  {
     path: '/settings',
     name: 'Settings',
     component: () => import('../views/Settings.vue'),

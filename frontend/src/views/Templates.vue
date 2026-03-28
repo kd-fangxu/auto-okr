@@ -9,13 +9,13 @@
     </div>
 
     <div class="template-list">
-      <el-row :gutter="20">
+      <el-row :gutter="20" v-loading="templateStore.loading">
         <el-col
           :xs="24"
           :sm="12"
           :md="8"
           :lg="6"
-          v-for="row in templates"
+          v-for="row in templateStore.templates"
           :key="row.id"
           style="margin-bottom: 20px"
         >
@@ -41,8 +41,8 @@
             </div>
             <div class="template-card-body">
               <div class="template-meta">
-                <el-tag size="small" :type="getTypeTag(row.type)">{{
-                  getTypeName(row.type)
+                <el-tag size="small" :type="templateStore.getTypeTag(row.type)">{{
+                  templateStore.getTypeName(row.type)
                 }}</el-tag>
                 <el-tag
                   v-if="row.is_default"
@@ -62,7 +62,7 @@
           </el-card>
         </el-col>
       </el-row>
-      <el-empty v-if="templates.length === 0" description="暂无模板">
+      <el-empty v-if="templateStore.templates.length === 0" description="暂无模板">
         <el-button type="primary" @click="showAddDialog">
           <el-icon><Plus /></el-icon>
           新建模板
@@ -121,9 +121,10 @@ export default {
 import { ref, onMounted } from "vue";
 import type { FormInstance, FormRules } from "element-plus";
 import { ElMessage, ElMessageBox } from "element-plus";
-import api from "../api";
+import { Plus, Edit, Delete } from "@element-plus/icons-vue";
+import { useTemplateStore } from "../stores/template";
 
-const templates = ref([]);
+const templateStore = useTemplateStore();
 const dialogVisible = ref(false);
 const isEdit = ref(false);
 const editId = ref<number | null>(null);
@@ -142,38 +143,9 @@ const rules = ref<FormRules>({
   prompt: [{ required: true, message: "请输入提示词", trigger: "blur" }],
 });
 
-const getTypeTag = (type: string) => {
-  const map: Record<string, string> = {
-    daily: "success",
-    weekly: "warning",
-    monthly: "danger",
-    custom: "info",
-  };
-  return map[type] || "info";
-};
-
-const getTypeName = (type: string) => {
-  const map: Record<string, string> = {
-    daily: "日报",
-    weekly: "周报",
-    monthly: "月报",
-    custom: "自定义",
-  };
-  return map[type] || type;
-};
-
 const formatDate = (dateStr: string) => {
   if (!dateStr) return "";
   return dateStr.split(" ")[0];
-};
-
-const fetchTemplates = async () => {
-  try {
-    const { data } = await api.get("/templates");
-    templates.value = data;
-  } catch (error) {
-    ElMessage.error("获取模板列表失败");
-  }
 };
 
 const showAddDialog = () => {
@@ -206,16 +178,13 @@ const submitForm = async () => {
     if (valid) {
       try {
         if (isEdit.value && editId.value) {
-          await api.put(`/templates/${editId.value}`, form.value);
-          ElMessage.success("更新成功");
+          await templateStore.updateTemplate(editId.value, form.value);
         } else {
-          await api.post("/templates", form.value);
-          ElMessage.success("创建成功");
+          await templateStore.addTemplate(form.value);
         }
         dialogVisible.value = false;
-        fetchTemplates();
       } catch (error: any) {
-        ElMessage.error(error.response?.data?.detail || "操作失败");
+        // Error handled by store
       }
     }
   });
@@ -226,9 +195,7 @@ const deleteTemplate = async (row: any) => {
     await ElMessageBox.confirm("确定要删除这个模板吗？", "提示", {
       type: "warning",
     });
-    await api.delete(`/templates/${row.id}`);
-    ElMessage.success("删除成功");
-    fetchTemplates();
+    await templateStore.deleteTemplate(row.id);
   } catch (error) {
     if (error !== "cancel") {
       ElMessage.error("删除失败");
@@ -237,7 +204,7 @@ const deleteTemplate = async (row: any) => {
 };
 
 onMounted(() => {
-  fetchTemplates();
+  templateStore.fetchTemplates();
 });
 </script>
 
