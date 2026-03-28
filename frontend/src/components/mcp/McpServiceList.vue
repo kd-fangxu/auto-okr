@@ -19,13 +19,20 @@
         </template>
       </el-table-column>
       <el-table-column prop="description" label="描述" show-overflow-tooltip />
-      <el-table-column label="操作" width="180">
+      <el-table-column label="操作" width="240">
         <template #default="{ row }">
           <el-switch
             :model-value="!!row.enabled"
             @change="$emit('toggle', row)"
             style="margin-right: 8px"
           />
+          <button
+            class="action-config-btn"
+            @click="showConfig(row)"
+            title="查看配置"
+          >
+            <el-icon><Setting /></el-icon>
+          </button>
           <button
             class="action-edit-btn"
             @click="$emit('edit', row)"
@@ -44,10 +51,33 @@
       </el-table-column>
     </el-table>
   </el-card>
+
+  <el-dialog v-model="configDialogVisible" title="MCP 配置" width="600px">
+    <div v-if="currentService">
+      <p style="margin-bottom: 16px;">
+        将以下配置添加到 Trae 或其他 MCP 客户端的配置文件中：
+      </p>
+      <el-input
+        v-model="configCommand"
+        type="textarea"
+        :rows="8"
+        readonly
+        style="font-family: monospace;"
+      />
+      <div style="margin-top: 16px; text-align: right;">
+        <el-button type="primary" @click="copyConfig">
+          <el-icon><CopyDocument /></el-icon>
+          复制配置
+        </el-button>
+      </div>
+    </div>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { Plus, Edit, Delete } from "@element-plus/icons-vue";
+import { ref } from "vue";
+import { Plus, Edit, Delete, Setting, CopyDocument } from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
 
 interface McpService {
   id: number;
@@ -71,9 +101,59 @@ defineEmits<{
   delete: [service: McpService];
   toggle: [service: McpService];
 }>();
+
+const configDialogVisible = ref(false);
+const currentService = ref<McpService | null>(null);
+const configCommand = ref("");
+
+const showConfig = (service: McpService) => {
+  currentService.value = service;
+  
+  const isDev = import.meta.env.DEV;
+  
+  let mcpPath: string;
+  
+  if (isDev) {
+    // 开发模式：使用项目绝对路径
+    mcpPath = `/Users/gongfangxu/Desktop/work/ai/auto-work/mcp/${service.name}/dist/index.js`;
+  } else {
+    // 生产模式：使用应用 Resources 路径
+    // 用户需要根据实际情况修改为他们的应用安装路径
+    mcpPath = `<你的应用安装路径>/Auto-OKR.app/Contents/Resources/mcp/${service.name}/dist/index.js`;
+  }
+  
+  let envConfig: Record<string, string> = {};
+  if (service.config) {
+    try {
+      envConfig = JSON.parse(service.config);
+    } catch (e) {
+      console.error('Failed to parse config:', e);
+    }
+  }
+  
+  const config = {
+    command: "node",
+    args: [mcpPath],
+    env: envConfig
+  };
+  
+  configCommand.value = JSON.stringify({
+    mcpServers: {
+      [service.name]: config
+    }
+  }, null, 2);
+  
+  configDialogVisible.value = true;
+};
+
+const copyConfig = () => {
+  navigator.clipboard.writeText(configCommand.value);
+  ElMessage.success("配置已复制到剪贴板");
+};
 </script>
 
 <style scoped>
+.action-config-btn,
 .action-edit-btn,
 .action-delete-btn {
   width: 32px;
@@ -90,8 +170,14 @@ defineEmits<{
   transition: all 0.2s ease;
 }
 
-.action-edit-btn:first-child {
+.action-config-btn:first-child {
   margin-left: 0;
+}
+
+.action-config-btn:hover {
+  background: rgba(163, 113, 247, 0.15);
+  border-color: var(--accent-purple);
+  color: var(--accent-purple);
 }
 
 .action-edit-btn:hover {

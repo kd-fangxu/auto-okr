@@ -103,6 +103,9 @@ async def init_db():
             );
         """)
 
+        # 数据库迁移：检查并添加缺失的列
+        await migrate_db(db)
+
         await db.execute("""
             INSERT OR IGNORE INTO templates (name, type, prompt, is_default)
             VALUES 
@@ -114,11 +117,26 @@ async def init_db():
         await db.execute("""
             INSERT OR IGNORE INTO mcp_services (name, display_name, description, enabled, port, config_schema)
             VALUES 
-                ('jira-sync', 'Jira Sync', '获取 Jira 问题列表和 Torna 接口信息', 0, 8091, '{"JIRA_API_URL": "string", "JIRA_TOKEN": "string", "TORNA_API_URL": "string", "TORNA_TOKEN": "string"}'),
+                ('jira-sync', 'Jira Sync', '获取 Jira 问题列表和 Torna 接口信息，支持 ping/getServerInfo', 0, 8091, '{"JIRA_API_URL": "string", "JIRA_TOKEN": "string", "TORNA_API_URL": "string", "TORNA_TOKEN": "string"}'),
                 ('echo', 'Echo', '测试用 MCP 服务，支持 echo/ping/getServerInfo', 0, 8092, '{}')
         """)
 
         await db.commit()
+
+
+async def migrate_db(db):
+    """数据库迁移：自动添加缺失的列"""
+
+    # projects 表迁移
+    try:
+        cursor = await db.execute("PRAGMA table_info(projects)")
+        columns = [row[1] for row in await cursor.fetchall()]
+
+        if "git_path" not in columns:
+            await db.execute("ALTER TABLE projects ADD COLUMN git_path TEXT")
+            print("[Migration] Added 'git_path' column to 'projects' table")
+    except Exception as e:
+        print(f"[Migration] projects table migration error: {e}")
 
 
 async def get_db():

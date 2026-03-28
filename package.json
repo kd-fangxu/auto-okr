@@ -41,6 +41,11 @@
       {
         "from": "backend/data",
         "to": "backend/data"
+      },
+      {
+        "from": "mcp",
+        "to": "mcp",
+        "filter": ["**/*"]
       }
     ],
     "win": {

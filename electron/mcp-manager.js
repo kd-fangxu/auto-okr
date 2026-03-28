@@ -7,6 +7,7 @@ class McpServiceManager {
     this.electronApp = electronApp;
     this.processes = new Map();
     this.configDir = null;
+    this.mcpBaseDir = null;
   }
 
   async initialize() {
@@ -17,7 +18,20 @@ class McpServiceManager {
       fs.mkdirSync(this.configDir, { recursive: true });
     }
     
-    console.log('[MCP] Manager initialized, config dir:', this.configDir);
+    // 确定 MCP 基础目录：开发模式 vs 生产模式
+    const isDev = process.env.NODE_ENV === 'development' || !this.electronApp.isPackaged;
+    
+    if (isDev) {
+      // 开发模式：项目根目录
+      this.mcpBaseDir = path.join(__dirname, '../../mcp');
+    } else {
+      // 生产模式：extraResources 中的 mcp 目录
+      this.mcpBaseDir = path.join(process.resourcesPath, 'mcp');
+    }
+    
+    console.log('[MCP] Manager initialized');
+    console.log('[MCP] Config dir:', this.configDir);
+    console.log('[MCP] MCP base dir:', this.mcpBaseDir);
   }
 
   generateConfigFile(serviceName, config) {
@@ -34,13 +48,17 @@ class McpServiceManager {
     return configPath;
   }
 
+  getServiceDir(serviceName) {
+    return path.join(this.mcpBaseDir, serviceName);
+  }
+
   async startService(service) {
     if (this.processes.has(service.id)) {
       console.log(`[MCP] Service ${service.name} already running`);
       return { success: true, message: 'Service already running' };
     }
 
-    const serviceDir = path.join(__dirname, '../../mcp', service.name);
+    const serviceDir = this.getServiceDir(service.name);
     
     if (!fs.existsSync(serviceDir)) {
       console.error(`[MCP] Service directory not found: ${serviceDir}`);
