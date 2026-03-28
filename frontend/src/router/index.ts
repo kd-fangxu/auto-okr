@@ -4,7 +4,7 @@ const routes = [
   {
     path: '/',
     name: 'Dashboard',
-    component: () => import('../views/Dashboard.vue'),
+    component: () => import('../views/okr/Dashboard.vue'),
   },
   {
     path: '/projects',
@@ -12,24 +12,44 @@ const routes = [
     component: () => import('../views/Projects.vue'),
   },
   {
-    path: '/reports',
-    name: 'Reports',
-    component: () => import('../views/Reports.vue'),
-  },
-  {
-    path: '/templates',
-    name: 'Templates',
-    component: () => import('../views/Templates.vue'),
-  },
-  {
-    path: '/tasks',
-    name: 'Tasks',
-    component: () => import('../views/Tasks.vue'),
-  },
-  {
     path: '/mcp-services',
     name: 'McpServices',
     component: () => import('../views/McpServices.vue'),
+  },
+  {
+    path: '/okr/overview',
+    name: 'OkrOverview',
+    component: () => import('../views/okr/Dashboard.vue'),
+  },
+  {
+    path: '/okr/reports',
+    name: 'OkrReports',
+    component: () => import('../views/okr/Reports.vue'),
+  },
+  {
+    path: '/okr/templates',
+    name: 'OkrTemplates',
+    component: () => import('../views/okr/Templates.vue'),
+  },
+  {
+    path: '/okr/tasks',
+    name: 'OkrTasks',
+    component: () => import('../views/okr/Tasks.vue'),
+  },
+  {
+    path: '/ai/pipelines',
+    name: 'AiPipelines',
+    component: () => import('../views/ai/ComingSoon.vue'),
+  },
+  {
+    path: '/ai/monitoring',
+    name: 'AiMonitoring',
+    component: () => import('../views/ai/ComingSoon.vue'),
+  },
+  {
+    path: '/skills',
+    name: 'Skills',
+    component: () => import('../views/ai/ComingSoon.vue'),
   },
   {
     path: '/settings',
