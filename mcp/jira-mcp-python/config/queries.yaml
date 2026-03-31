@@ -1,0 +1,16 @@
+queries:
+  - name: my_assigned_issues
+    description: 当前用户分配的问题
+    jql: assignee = currentUser() AND status != "关闭"
+
+  - name: my_open_bugs
+    description: 当前用户的未完成 Bug
+    jql: assignee = currentUser() AND issuetype = "BUG及数据问题" AND status != "关闭"
+
+  - name: recent_updated
+    description: 最近更新的问题
+    jql: updated >= -7d ORDER BY updated DESC
+
+  - name: sprint_issues
+    description: 当前 Sprint 中的问题
+    jql: sprint in openSprints() ORDER BY priority DESC

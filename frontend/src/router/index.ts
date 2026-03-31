@@ -37,6 +37,11 @@ const routes = [
     component: () => import('../views/okr/Tasks.vue'),
   },
   {
+    path: '/okr/jira',
+    name: 'OkrJira',
+    component: () => import('../views/okr/JiraBoard.vue'),
+  },
+  {
     path: '/ai/pipelines',
     name: 'AiPipelines',
     component: () => import('../views/ai/ComingSoon.vue'),

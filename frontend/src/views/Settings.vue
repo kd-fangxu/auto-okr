@@ -103,6 +103,46 @@
 
     <el-card style="margin-top: 20px">
       <template #header>
+        <div class="card-header">
+          <span>Jira 配置</span>
+          <el-tag v-if="jiraConfigured" type="success" size="small">已配置</el-tag>
+          <el-tag v-else type="warning" size="small">未配置</el-tag>
+        </div>
+      </template>
+      <el-form :model="jiraForm" label-width="100px" style="max-width: 650px">
+        <el-form-item label="Jira URL">
+          <el-input
+            v-model="jiraForm.url"
+            placeholder="例如: http://172.18.169.8:6899"
+          />
+        </el-form-item>
+        <el-form-item label="用户名">
+          <el-input
+            v-model="jiraForm.username"
+            placeholder="Jira 用户名"
+          />
+        </el-form-item>
+        <el-form-item label="密码">
+          <el-input
+            v-model="jiraForm.password"
+            type="password"
+            show-password
+            placeholder="Jira 密码"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="saveJiraConfig" :loading="jiraSaving">
+            保存配置
+          </el-button>
+          <el-button @click="testJiraConnection" :loading="jiraTesting">
+            测试连接
+          </el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <el-card style="margin-top: 20px">
+      <template #header>
         <span>关于</span>
       </template>
       <div class="about">
@@ -152,8 +192,66 @@ export default {
 import { ref, computed, onMounted, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useSettingStore } from "../stores/setting";
+import { jiraApi } from "../api/jira";
 
 const settingStore = useSettingStore();
+
+// Jira 配置
+const jiraConfigured = ref(false);
+const jiraSaving = ref(false);
+const jiraTesting = ref(false);
+const jiraForm = ref({
+  url: "",
+  username: "",
+  password: "",
+});
+
+const loadJiraConfig = async () => {
+  try {
+    const { data } = await jiraApi.getConfig();
+    jiraConfigured.value = data.configured || false;
+    if (data.configured) {
+      jiraForm.value.url = data.url || "";
+      jiraForm.value.username = data.username || "";
+      // password is masked, don't fill it
+    }
+  } catch {
+    jiraConfigured.value = false;
+  }
+};
+
+const saveJiraConfig = async () => {
+  if (!jiraForm.value.url || !jiraForm.value.username || !jiraForm.value.password) {
+    ElMessage.warning("请填写完整的 Jira 配置信息");
+    return;
+  }
+  jiraSaving.value = true;
+  try {
+    await jiraApi.saveConfig(jiraForm.value);
+    jiraConfigured.value = true;
+    ElMessage.success("Jira 配置保存成功");
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || "保存失败");
+  } finally {
+    jiraSaving.value = false;
+  }
+};
+
+const testJiraConnection = async () => {
+  if (!jiraForm.value.url || !jiraForm.value.username || !jiraForm.value.password) {
+    ElMessage.warning("请填写完整的 Jira 配置信息");
+    return;
+  }
+  jiraTesting.value = true;
+  try {
+    const { data } = await jiraApi.testConnection(jiraForm.value);
+    ElMessage.success(data.message || "连接成功");
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || "连接失败");
+  } finally {
+    jiraTesting.value = false;
+  }
+};
 
 // 模型提供商配置
 const providers = [
@@ -312,6 +410,8 @@ onMounted(async () => {
   await settingStore.fetchConfig();
   // 同步 store 数据到本地表单
   form.value = { ...settingStore.config };
+  // 加载 Jira 配置
+  await loadJiraConfig();
 });
 
 // 监听 store 配置变化（例如从后端加载后）

@@ -27,6 +27,10 @@
           <el-icon><Timer /></el-icon>
           <span>任务</span>
         </el-menu-item>
+        <el-menu-item index="/okr/jira">
+          <el-icon><Connection /></el-icon>
+          <span>Jira 看板</span>
+        </el-menu-item>
       </el-sub-menu>
 
       <el-sub-menu index="/ai">

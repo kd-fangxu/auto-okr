@@ -52,6 +52,16 @@ class McpServiceManager {
     return path.join(this.mcpBaseDir, serviceName);
   }
 
+  getServiceType(serviceDir) {
+    if (fs.existsSync(path.join(serviceDir, 'dist/index.js'))) {
+      return 'node';
+    }
+    if (fs.existsSync(path.join(serviceDir, 'src/server.py'))) {
+      return 'python';
+    }
+    return null;
+  }
+
   async startService(service) {
     if (this.processes.has(service.id)) {
       console.log(`[MCP] Service ${service.name} already running`);
@@ -65,6 +75,11 @@ class McpServiceManager {
       return { success: false, message: 'Service directory not found' };
     }
 
+    const serviceType = this.getServiceType(serviceDir);
+    if (!serviceType) {
+      return { success: false, message: 'No valid MCP server found (dist/index.js or src/server.py)' };
+    }
+
     let config = {};
     try {
       if (service.config) {
@@ -76,19 +91,21 @@ class McpServiceManager {
 
     const configPath = this.generateConfigFile(service.name, config);
 
-    const distPath = path.join(serviceDir, 'dist/index.js');
-    if (!fs.existsSync(distPath)) {
-      return { success: false, message: 'Service not built. Run npm run build in mcp directory.' };
+    let command, args;
+    if (serviceType === 'node') {
+      command = 'node';
+      args = [path.join(serviceDir, 'dist/index.js')];
+    } else {
+      command = 'python3.11';
+      args = ['-m', 'src.server'];
     }
-
-    const args = [distPath];
     
     const env = {
       ...process.env,
       MCP_CONFIG_PATH: configPath,
     };
 
-    const child = spawn('node', args, {
+    const child = spawn(command, args, {
       cwd: serviceDir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -116,10 +133,11 @@ class McpServiceManager {
       process: child,
       service: service,
       startedAt: new Date(),
+      type: serviceType,
     });
 
-    console.log(`[MCP] Service ${service.name} started on port ${service.port}`);
-    return { success: true, message: `Service started on port ${service.port}` };
+    console.log(`[MCP] Service ${service.name} started (${serviceType})`);
+    return { success: true, message: `Service started (${serviceType})` };
   }
 
   async stopService(serviceId) {
