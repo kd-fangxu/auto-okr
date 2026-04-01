@@ -1,9 +1,10 @@
 import api from './index'
 
 export interface JiraConfig {
-  url: string
-  username: string
-  password: string
+  url?: string
+  username?: string
+  password?: string
+  run_in_background?: boolean
 }
 
 export interface JiraIssue {

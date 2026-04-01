@@ -8,9 +8,10 @@ router = APIRouter()
 
 
 class JiraConfig(BaseModel):
-    url: str
-    username: str
-    password: str
+    url: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    run_in_background: Optional[bool] = None
 
 
 class JiraTestRequest(BaseModel):
@@ -31,12 +32,23 @@ async def get_jira_config():
 @router.post("/config")
 async def save_jira_config(config: JiraConfig):
     """保存 Jira 配置"""
-    saved = await jira_service.save_config(config.url, config.username, config.password)
-    return {
-        "message": "配置保存成功",
-        "url": saved["url"],
-        "username": saved["username"],
-    }
+    result = {}
+
+    # 保存 Jira 连接配置
+    if config.url and config.username and config.password:
+        saved = await jira_service.save_config(config.url, config.username, config.password)
+        result = {
+            "message": "配置保存成功",
+            "url": saved["url"],
+            "username": saved["username"],
+        }
+
+    # 保存通用设置（如后台运行）
+    if config.run_in_background is not None:
+        await jira_service.save_setting("run_in_background", str(config.run_in_background))
+        result["message"] = "设置已保存"
+
+    return result
 
 
 @router.post("/test")

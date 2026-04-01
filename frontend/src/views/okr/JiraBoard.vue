@@ -236,14 +236,12 @@
       ref="tableRef"
       :data="issues"
       v-loading="loading"
-      stripe
       style="width: 100%"
       empty-text="暂无数据"
       @row-contextmenu="handleContextMenu"
       @current-change="handleRowSelect"
       @selection-change="handleSelectionChange"
       highlight-current-row
-      border
     >
       <el-table-column type="selection" width="45" />
 
@@ -255,7 +253,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="类型" width="100" resizable v-if="visibleColumns.includes('type')">
+      <el-table-column label="类型" width="140" resizable v-if="visibleColumns.includes('type')">
         <template #default="{ row }">
           <el-tag size="small" :type="getIssueTypeTag(row.fields?.issuetype?.name)">
             {{ row.fields?.issuetype?.name || '-' }}
@@ -296,13 +294,13 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="更新时间" width="160" resizable sortable v-if="visibleColumns.includes('updated')">
+      <el-table-column label="更新时间" width="160" resizable sortable :sort-method="sortByUpdated" v-if="visibleColumns.includes('updated')">
         <template #default="{ row }">
           {{ formatDate(row.fields?.updated) }}
         </template>
       </el-table-column>
 
-      <el-table-column label="创建时间" width="160" resizable sortable v-if="visibleColumns.includes('created')">
+      <el-table-column label="创建时间" width="160" resizable sortable :sort-method="sortByCreated" v-if="visibleColumns.includes('created')">
         <template #default="{ row }">
           {{ formatDate(row.fields?.created) }}
         </template>
@@ -365,12 +363,20 @@
             <el-icon><Connection /></el-icon>
             <span>创建 AI 流水线</span>
           </div>
+          <div class="context-menu-item" @click="linkLocalProject">
+            <el-icon><FolderOpened /></el-icon>
+            <span>关联本地项目</span>
+          </div>
           <div class="context-menu-item" @click="openInJira">
             <el-icon><Link /></el-icon>
             <span>在 Jira 中打开</span>
           </div>
-          <div class="context-menu-item" @click="copyIssueKey">
+          <div class="context-menu-item" @click="copyJiraUrl">
             <el-icon><CopyDocument /></el-icon>
+            <span>复制 Jira 地址</span>
+          </div>
+          <div class="context-menu-item" @click="copyIssueKey">
+            <el-icon><DocumentCopy /></el-icon>
             <span>复制 Key</span>
           </div>
         </div>
@@ -420,7 +426,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
-import { Refresh, Right, Connection, Link, CopyDocument, ArrowDown, Download, Setting } from '@element-plus/icons-vue'
+import { Refresh, Right, Connection, Link, CopyDocument, ArrowDown, Download, Setting, FolderOpened, DocumentCopy } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { jiraApi, type JiraIssue, type JiraQuery } from '../../api/jira'
 
@@ -449,6 +455,9 @@ const filters = ref({
   assignee: [] as string[],
   timeRange: '',
 })
+
+// 当前登录用户名
+const currentUsername = ref('')
 
 // 从 issues 中提取的可用筛选项
 const availableProjects = ref<string[]>([])
@@ -523,7 +532,26 @@ const pipelineForm = ref({
 const loadQueries = async () => {
   try {
     const { data } = await jiraApi.getQueries()
-    queries.value = data.queries || []
+    let queryList = data.queries || []
+
+    // 检查 sprint 查询是否有结果，没有则隐藏
+    const sprintQuery = queryList.find(q => q.name === 'sprint_issues')
+    if (sprintQuery) {
+      try {
+        const { data: sprintData } = await jiraApi.getIssues({
+          jql: sprintQuery.jql,
+          page: 1,
+          page_size: 1
+        })
+        if (!sprintData.total || sprintData.total === 0) {
+          queryList = queryList.filter(q => q.name !== 'sprint_issues')
+        }
+      } catch {
+        queryList = queryList.filter(q => q.name !== 'sprint_issues')
+      }
+    }
+
+    queries.value = queryList
   } catch {
     // queries load failed, use defaults
   }
@@ -533,6 +561,9 @@ const checkConfig = async () => {
   try {
     const { data } = await jiraApi.getConfig()
     configured.value = data.configured || false
+    if (data.configured && data.username) {
+      currentUsername.value = data.username
+    }
   } catch {
     configured.value = false
   }
@@ -542,18 +573,52 @@ const loadIssues = async (params?: { jql?: string; query_name?: string; page?: n
   if (!configured.value) return
 
   loading.value = true
-  const requestParams = {
-    ...params,
-    page: params?.page || pagination.value.currentPage,
-    page_size: pagination.value.pageSize,
+
+  let requestParams: { jql?: string; query_name?: string; page: number; page_size: number }
+
+  if (params && (params.jql || params.query_name)) {
+    requestParams = {
+      ...params,
+      page: params.page || pagination.value.currentPage,
+      page_size: pagination.value.pageSize,
+    }
+  } else if (activeQuery.value) {
+    requestParams = {
+      query_name: activeQuery.value,
+      page: pagination.value.currentPage,
+      page_size: pagination.value.pageSize,
+    }
+  } else if (customJql.value) {
+    requestParams = {
+      jql: customJql.value,
+      page: pagination.value.currentPage,
+      page_size: pagination.value.pageSize,
+    }
+  } else {
+    const jql = buildJqlFromFilters()
+    if (jql) {
+      requestParams = {
+        jql,
+        page: pagination.value.currentPage,
+        page_size: pagination.value.pageSize,
+      }
+    } else if (queries.value.length > 0) {
+      requestParams = {
+        query_name: queries.value[0].name,
+        page: pagination.value.currentPage,
+        page_size: pagination.value.pageSize,
+      }
+    } else {
+      requestParams = {
+        query_name: 'my_assigned_issues',
+        page: pagination.value.currentPage,
+        page_size: pagination.value.pageSize,
+      }
+    }
   }
 
   try {
-    const { data } = await jiraApi.getIssues(requestParams || {
-      query_name: 'my_assigned_issues',
-      page: pagination.value.currentPage,
-      page_size: pagination.value.pageSize,
-    })
+    const { data } = await jiraApi.getIssues(requestParams)
     issues.value = data.issues || []
     pagination.value.total = data.total || 0
     pagination.value.totalPages = data.total_pages || 0
@@ -570,9 +635,21 @@ const loadIssues = async (params?: { jql?: string; query_name?: string; page?: n
 }
 
 const switchQuery = (name: string) => {
+  const query = queries.value.find(q => q.name === name)
+  if (!query) return
+
   activeQuery.value = name
   customJql.value = ''
-  // 清除筛选条件
+  // 重置分页
+  pagination.value.currentPage = 1
+
+  // 直接使用 query_name 查询（后端会解析 JQL 并替换 currentUser）
+  loadIssues({ query_name: name })
+}
+
+// 解析 JQL 并映射为筛选条件
+const parseJqlToFilters = (jql: string) => {
+  // 重置筛选条件
   filters.value = {
     status: [],
     type: [],
@@ -581,9 +658,52 @@ const switchQuery = (name: string) => {
     assignee: [],
     timeRange: '',
   }
-  // 重置分页
-  pagination.value.currentPage = 1
-  loadIssues({ query_name: name })
+
+  // 解析经办人
+  if (jql.includes('assignee = currentUser()') && currentUsername.value) {
+    filters.value.assignee = [currentUsername.value]
+  }
+
+  // 解析状态
+  const statusMatch = jql.match(/status\s+(?:in\s*\(([^)]+)\)|=\s*"([^"]+)")/i)
+  if (statusMatch) {
+    const statusStr = statusMatch[1] || statusMatch[2]
+    if (statusStr && !statusStr.includes('currentUser()')) {
+      const statuses = statusStr.match(/"([^"]+)"/g)?.map(s => s.replace(/"/g, '')) || []
+      filters.value.status = statuses.filter(s => s !== '关闭')
+    }
+  }
+
+  // 解析类型
+  const typeMatch = jql.match(/issuetype\s+(?:in\s*\(([^)]+)\)|=\s*"([^"]+)")/i)
+  if (typeMatch) {
+    const typeStr = typeMatch[1] || typeMatch[2]
+    if (typeStr) {
+      const types = typeStr.match(/"([^"]+)"/g)?.map(s => s.replace(/"/g, '')) || []
+      filters.value.type = types
+    }
+  }
+
+  // 解析优先级
+  const priorityMatch = jql.match(/priority\s+(?:in\s*\(([^)]+)\)|=\s*"([^"]+)")/i)
+  if (priorityMatch) {
+    const priorityStr = priorityMatch[1] || priorityMatch[2]
+    if (priorityStr) {
+      const priorities = priorityStr.match(/"([^"]+)"/g)?.map(s => s.replace(/"/g, '')) || []
+      filters.value.priority = priorities
+    }
+  }
+
+  // 解析时间范围
+  if (jql.includes('updated >= -7d')) {
+    filters.value.timeRange = '7days'
+  } else if (jql.includes('updated >= -3d')) {
+    filters.value.timeRange = '3days'
+  } else if (jql.includes('updated >= -30d')) {
+    filters.value.timeRange = '30days'
+  } else if (jql.includes('updated >= -1d')) {
+    filters.value.timeRange = 'today'
+  }
 }
 
 const executeCustomJql = () => {
@@ -863,7 +983,11 @@ const handleContextMenu = (row: JiraIssue, _column: any, event: MouseEvent) => {
 const loadTransitions = async (issueKey: string) => {
   try {
     const { data } = await jiraApi.getTransitions(issueKey)
-    contextMenu.value.transitions = data.transitions || []
+    // 过滤掉"开发完成"状态
+    const transitions = (data.transitions || []).filter(
+      (t: { name: string }) => t.name !== '开发完成'
+    )
+    contextMenu.value.transitions = transitions
   } catch {
     contextMenu.value.transitions = []
   }
@@ -942,6 +1066,25 @@ const copyIssueKey = () => {
   ElMessage.success(`已复制 ${issue.key}`)
 }
 
+const copyJiraUrl = () => {
+  const issue = contextMenu.value.issue
+  if (!issue) return
+  closeContextMenu()
+
+  const selfUrl = (issue as any).self
+  if (selfUrl) {
+    const baseUrl = selfUrl.replace(/\/rest\/api\/.*$/, '')
+    const url = `${baseUrl}/browse/${issue.key}`
+    navigator.clipboard.writeText(url)
+    ElMessage.success('已复制 Jira 地址')
+  }
+}
+
+const linkLocalProject = () => {
+  closeContextMenu()
+  ElMessage.info('功能开发中...')
+}
+
 const getIssueTypeTag = (type?: string): '' | 'success' | 'warning' | 'danger' | 'info' => {
   if (!type) return ''
   const map: Record<string, '' | 'success' | 'warning' | 'danger' | 'info'> = {
@@ -971,6 +1114,7 @@ const formatDate = (dateStr?: string) => {
   try {
     const d = new Date(dateStr)
     return d.toLocaleString('zh-CN', {
+      year: 'numeric',
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -998,6 +1142,18 @@ const sortByPriority = (a: JiraIssue, b: JiraIssue) => {
   const pa = priorityOrder[a.fields?.priority?.name || ''] || 99
   const pb = priorityOrder[b.fields?.priority?.name || ''] || 99
   return pa - pb
+}
+
+const sortByUpdated = (a: JiraIssue, b: JiraIssue) => {
+  const da = new Date(a.fields?.updated || 0).getTime()
+  const db = new Date(b.fields?.updated || 0).getTime()
+  return da - db
+}
+
+const sortByCreated = (a: JiraIssue, b: JiraIssue) => {
+  const da = new Date(a.fields?.created || 0).getTime()
+  const db = new Date(b.fields?.created || 0).getTime()
+  return da - db
 }
 
 // 点击其他区域关闭菜单
@@ -1134,6 +1290,49 @@ onUnmounted(() => {
   padding: 8px 0;
 }
 
+:deep(.el-pagination) {
+  --el-pagination-bg-color: var(--bg-secondary);
+  --el-pagination-text-color: var(--text-secondary);
+  --el-pagination-button-bg-color: var(--bg-secondary);
+  --el-pagination-hover-color: var(--accent-primary);
+}
+
+:deep(.el-pagination .el-pager li) {
+  background-color: var(--bg-secondary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+}
+
+:deep(.el-pagination .el-pager li.is-active) {
+  background-color: var(--accent-primary);
+  color: #fff;
+}
+
+:deep(.el-pagination .el-pager li:hover) {
+  color: var(--accent-primary);
+}
+
+:deep(.el-pagination button) {
+  background-color: var(--bg-secondary) !important;
+  color: var(--text-secondary) !important;
+}
+
+:deep(.el-pagination button:hover) {
+  color: var(--accent-primary) !important;
+}
+
+:deep(.el-pagination .el-select .el-input__wrapper) {
+  background-color: var(--bg-secondary);
+}
+
+:deep(.el-pagination .el-input__inner) {
+  color: var(--text-secondary);
+}
+
+:deep(.el-pagination__total) {
+  color: var(--text-secondary);
+}
+
 /* 列设置 */
 .column-settings {
   display: flex;
@@ -1148,6 +1347,15 @@ onUnmounted(() => {
 
 .priority-cell {
   font-size: 13px;
+}
+
+/* Loading 遮罩暗黑适配 */
+:deep(.el-loading-mask) {
+  background-color: rgba(0, 0, 0, 0.7);
+}
+
+:deep(.el-loading-spinner .circular .path) {
+  stroke: var(--accent-primary);
 }
 
 /* 表格样式 */

@@ -106,42 +106,41 @@ const configDialogVisible = ref(false);
 const currentService = ref<McpService | null>(null);
 const configCommand = ref("");
 
-const showConfig = (service: McpService) => {
+const showConfig = async (service: McpService) => {
   currentService.value = service;
   
-  const isDev = import.meta.env.DEV;
+  const isElectron = window.electronAPI !== undefined;
   
-  let mcpPath: string;
-  
-  if (isDev) {
-    // 开发模式：使用项目绝对路径
-    mcpPath = `/Users/gongfangxu/Desktop/work/ai/auto-work/mcp/${service.name}/dist/index.js`;
+  if (isElectron && window.electronAPI.invoke) {
+    const result = await window.electronAPI.invoke('mcp:get-config', service.name, service.config);
+    if (result.success) {
+      configCommand.value = JSON.stringify(result.config, null, 2);
+    } else {
+      ElMessage.error(`生成配置失败: ${result.message}`);
+      return;
+    }
   } else {
-    // 生产模式：使用应用 Resources 路径
-    // 用户需要根据实际情况修改为他们的应用安装路径
-    mcpPath = `<你的应用安装路径>/Auto-OKR.app/Contents/Resources/mcp/${service.name}/dist/index.js`;
-  }
-  
-  let envConfig: Record<string, string> = {};
-  if (service.config) {
-    try {
-      envConfig = JSON.parse(service.config);
-    } catch (e) {
-      console.error('Failed to parse config:', e);
+    let envConfig: Record<string, string> = {};
+    if (service.config) {
+      try {
+        envConfig = JSON.parse(service.config);
+      } catch (e) {
+        console.error('Failed to parse config:', e);
+      }
     }
+    
+    const config = {
+      command: "npx",
+      args: ["tsx", `<你的项目路径>/mcp/${service.name}/src/index.ts`],
+      env: envConfig
+    };
+    
+    configCommand.value = JSON.stringify({
+      mcpServers: {
+        [service.name]: config
+      }
+    }, null, 2);
   }
-  
-  const config = {
-    command: "node",
-    args: [mcpPath],
-    env: envConfig
-  };
-  
-  configCommand.value = JSON.stringify({
-    mcpServers: {
-      [service.name]: config
-    }
-  }, null, 2);
   
   configDialogVisible.value = true;
 };

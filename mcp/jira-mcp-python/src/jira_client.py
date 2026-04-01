@@ -14,20 +14,23 @@ class JiraClient:
         username: Optional[str] = None,
         password: Optional[str] = None,
     ):
-        self.url = url or os.getenv("JIRA_URL")
+        self.url = (url or os.getenv("JIRA_URL", "")).rstrip("/")
         self.username = username or os.getenv("JIRA_USERNAME")
         self.password = password or os.getenv("JIRA_PASSWORD")
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": "Mozilla/5.0"})
         self.session.headers.update({"Accept-Encoding": "identity"})
         self.timeout = 60
+        self._logged_in = False
 
     def login(self) -> bool:
+        """通过表单登录 Jira"""
         try:
+            # 1. 获取登录页面
             login_page = self.session.get(f"{self.url}/", timeout=self.timeout)
-
             soup = BeautifulSoup(login_page.text, "html.parser")
 
+            # 2. 查找登录表单
             login_form = soup.find("form", {"id": "login-form"})
             if not login_form:
                 return False
@@ -36,9 +39,11 @@ class JiraClient:
             if not action.startswith("http"):
                 action = f"{self.url}{action}"
 
+            # 3. 获取 CSRF token
             atl_token = soup.find("meta", {"name": "atlassian-token"})
             token_value = atl_token.get("content") if atl_token else ""
 
+            # 4. 提交登录表单
             login_data = {
                 "os_username": self.username,
                 "os_password": self.password,
@@ -49,17 +54,36 @@ class JiraClient:
 
             response = self.session.post(action, data=login_data, timeout=self.timeout)
 
-            return (
-                "Dashboard" in response.text
-                or "我的仪表板" in response.text
-                or response.status_code == 302
-            )
+            # 5. 验证登录是否成功（检查重定向或页面内容）
+            if response.status_code == 302:
+                self._logged_in = True
+                return True
 
-        except Exception:
+            if "Dashboard" in response.text or "仪表板" in response.text:
+                self._logged_in = True
+                return True
+
+            # 检查是否有错误提示
+            if "login-form" not in response.text:
+                self._logged_in = True
+                return True
+
             return False
 
+        except Exception as e:
+            print(f"Login error: {e}")
+            return False
+
+    def _ensure_login(self):
+        """确保已登录，如果未登录则尝试登录"""
+        if not self._logged_in:
+            if not self.login():
+                raise RuntimeError("Jira 登录失败，请检查配置")
+
     def get_projects(self) -> list[dict]:
+        """获取项目列表"""
         try:
+            self._ensure_login()
             response = self.session.get(
                 f"{self.url}/rest/api/2/project", timeout=self.timeout
             )
@@ -70,7 +94,9 @@ class JiraClient:
             return []
 
     def get_issues(self, jql: str, max_results: int = 1000, start_at: int = 0) -> dict:
+        """搜索 issues"""
         try:
+            self._ensure_login()
             url = f"{self.url}/rest/api/2/search"
             params = {
                 "jql": jql,
@@ -106,6 +132,7 @@ class JiraClient:
     def get_transitions(self, issue_key: str) -> list[dict]:
         """获取 issue 可用的状态变更"""
         try:
+            self._ensure_login()
             url = f"{self.url}/rest/api/2/issue/{issue_key}/transitions"
             response = self.session.get(url, timeout=self.timeout)
             if response.status_code == 200:
@@ -121,6 +148,7 @@ class JiraClient:
     def do_transition(self, issue_key: str, transition_id: str) -> bool:
         """执行状态变更"""
         try:
+            self._ensure_login()
             url = f"{self.url}/rest/api/2/issue/{issue_key}/transitions"
             payload = {"transition": {"id": transition_id}}
             response = self.session.post(url, json=payload, timeout=self.timeout)

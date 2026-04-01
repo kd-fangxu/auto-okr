@@ -9,7 +9,14 @@ import yaml
 from app.models.database import get_db
 
 # 复用 mcp/jira-mcp-python 的 JiraClient
-MCP_JIRA_DIR = Path(__file__).parent.parent.parent.parent / "mcp" / "jira-mcp-python"
+# 支持开发环境和 PyInstaller 打包后环境
+if getattr(sys, '_MEIPASS', None):
+    # PyInstaller 打包后环境
+    MCP_JIRA_DIR = Path(sys._MEIPASS)
+else:
+    # 开发环境
+    MCP_JIRA_DIR = Path(__file__).parent.parent.parent.parent / "mcp" / "jira-mcp-python"
+
 if str(MCP_JIRA_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_JIRA_DIR))
 
@@ -173,3 +180,24 @@ async def get_config_masked() -> Optional[dict]:
         "username": config.get("username", ""),
         "password": "***" if config.get("password") else "",
     }
+
+
+async def save_setting(key: str, value: str):
+    """保存通用设置到数据库"""
+    async for db in get_db():
+        await db.execute(
+            """INSERT INTO settings (key, value) VALUES (?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP""",
+            (key, value, value),
+        )
+        await db.commit()
+
+
+async def get_setting(key: str) -> Optional[str]:
+    """获取通用设置"""
+    async for db in get_db():
+        cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
+        row = await cursor.fetchone()
+        if row:
+            return row["value"]
+    return None

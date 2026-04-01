@@ -56,10 +56,93 @@ class McpServiceManager {
     if (fs.existsSync(path.join(serviceDir, 'dist/index.js'))) {
       return 'node';
     }
+    if (fs.existsSync(path.join(serviceDir, 'src/index.ts'))) {
+      return 'node-ts';
+    }
     if (fs.existsSync(path.join(serviceDir, 'src/server.py'))) {
       return 'python';
     }
     return null;
+  }
+
+  async installDependencies(serviceDir) {
+    if (!fs.existsSync(path.join(serviceDir, 'package.json'))) {
+      return;
+    }
+    if (fs.existsSync(path.join(serviceDir, 'node_modules'))) {
+      return;
+    }
+
+    console.log(`[MCP] Installing dependencies in ${serviceDir}...`);
+    return new Promise((resolve, reject) => {
+      const child = spawn('npm', ['install'], {
+        cwd: serviceDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: true,
+      });
+
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (data) => { stdout += data.toString(); });
+      child.stderr.on('data', (data) => { stderr += data.toString(); });
+
+      child.on('close', (code) => {
+        if (code === 0) {
+          console.log(`[MCP] Dependencies installed successfully`);
+          resolve();
+        } else {
+          console.error(`[MCP] Failed to install dependencies: ${stderr}`);
+          reject(new Error(`npm install failed with code ${code}`));
+        }
+      });
+
+      child.on('error', (err) => {
+        console.error(`[MCP] npm install error:`, err);
+        reject(err);
+      });
+    });
+  }
+
+  generateClientConfig(serviceName, serviceConfig) {
+    const serviceDir = this.getServiceDir(serviceName);
+    
+    if (!fs.existsSync(serviceDir)) {
+      return null;
+    }
+
+    let envConfig = {};
+    if (serviceConfig) {
+      try {
+        envConfig = typeof serviceConfig === 'string' ? JSON.parse(serviceConfig) : serviceConfig;
+      } catch (e) {
+        console.error(`[MCP] Failed to parse config for ${serviceName}:`, e);
+      }
+    }
+
+    let command, args;
+
+    if (fs.existsSync(path.join(serviceDir, 'dist/index.js'))) {
+      command = 'node';
+      args = [path.join(serviceDir, 'dist/index.js')];
+    } else if (fs.existsSync(path.join(serviceDir, 'src/index.ts'))) {
+      command = 'npx';
+      args = ['--prefix', serviceDir, 'tsx', path.join(serviceDir, 'src/index.ts')];
+    } else if (fs.existsSync(path.join(serviceDir, 'src/server.py'))) {
+      command = 'python3.11';
+      args = ['-m', 'src.server'];
+    } else {
+      return null;
+    }
+
+    return {
+      mcpServers: {
+        [serviceName]: {
+          command,
+          args,
+          env: envConfig
+        }
+      }
+    };
   }
 
   async startService(service) {
@@ -77,7 +160,15 @@ class McpServiceManager {
 
     const serviceType = this.getServiceType(serviceDir);
     if (!serviceType) {
-      return { success: false, message: 'No valid MCP server found (dist/index.js or src/server.py)' };
+      return { success: false, message: 'No valid MCP server found (dist/index.js, src/index.ts or src/server.py)' };
+    }
+
+    if (serviceType === 'node-ts') {
+      try {
+        await this.installDependencies(serviceDir);
+      } catch (e) {
+        return { success: false, message: `Failed to install dependencies: ${e.message}` };
+      }
     }
 
     let config = {};
@@ -92,9 +183,20 @@ class McpServiceManager {
     const configPath = this.generateConfigFile(service.name, config);
 
     let command, args;
-    if (serviceType === 'node') {
-      command = 'node';
-      args = [path.join(serviceDir, 'dist/index.js')];
+    if (serviceType === 'node' || serviceType === 'node-ts') {
+      if (serviceType === 'node-ts') {
+        const localTsx = path.join(serviceDir, 'node_modules', '.bin', 'tsx.cmd');
+        if (fs.existsSync(localTsx)) {
+          command = localTsx;
+          args = [path.join(serviceDir, 'src/index.ts')];
+        } else {
+          command = 'npx';
+          args = ['tsx', path.join(serviceDir, 'src/index.ts')];
+        }
+      } else {
+        command = 'node';
+        args = [path.join(serviceDir, 'dist/index.js')];
+      }
     } else {
       command = 'python3.11';
       args = ['-m', 'src.server'];

@@ -1,12 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
+from pathlib import Path
+
+spec_dir = Path(os.getcwd())
+MCP_JIRA_DIR = spec_dir.parent / 'mcp' / 'jira-mcp-python'
 
 a = Analysis(
     ['run_server.py'],
-    pathex=[],
+    pathex=[str(MCP_JIRA_DIR)],
     binaries=[],
-    datas=[('app', 'app')],
-    hiddenimports=['app', 'app.api', 'app.models', 'app.services', 'app.tasks', 'app.utils'],
+    datas=[('app', 'app'), (str(MCP_JIRA_DIR / 'src'), 'src'), (str(MCP_JIRA_DIR / 'config'), 'config')],
+    hiddenimports=['app', 'app.api', 'app.models', 'app.services', 'app.tasks', 'app.utils', 'src', 'src.jira_client'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

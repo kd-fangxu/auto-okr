@@ -157,6 +157,16 @@ function createWindow() {
     if (!app.isQuitting) {
       event.preventDefault()
       mainWindow.hide()
+      if (process.platform === 'win32') {
+        mainWindow.setSkipTaskbar(true)
+      }
+      // 显示托盘通知
+      if (tray) {
+        tray.displayBalloon({
+          title: 'Auto-OKR',
+          content: '程序已最小化到系统托盘，仍在后台运行'
+        })
+      }
     }
   })
 
@@ -167,18 +177,25 @@ function createWindow() {
 
 function createTray() {
   const iconPath = process.env.NODE_ENV === 'development' 
-    ? path.join(__dirname, '../build/icon.png')
-    : path.join(process.resourcesPath, 'icon.png')
+    ? path.join(__dirname, '../build/icon.ico')
+    : path.join(process.resourcesPath, 'icon.ico')
 
   try {
     const fs = require('fs')
     if (fs.existsSync(iconPath)) {
       tray = new Tray(iconPath)
     } else {
-      // 使用空图标作为 fallback
-      return
+      // Try png as fallback
+      const pngPath = iconPath.replace('.ico', '.png')
+      if (fs.existsSync(pngPath)) {
+        tray = new Tray(pngPath)
+      } else {
+        // Use default electron icon
+        tray = new Tray(path.join(__dirname, '../build/icon.ico'))
+      }
     }
   } catch (e) {
+    console.error('Failed to create tray:', e)
     return
   }
 
@@ -189,6 +206,9 @@ function createTray() {
         if (mainWindow) {
           mainWindow.show()
           mainWindow.focus()
+          if (process.platform === 'win32') {
+            mainWindow.setSkipTaskbar(false)
+          }
         }
       }
     },
@@ -202,13 +222,26 @@ function createTray() {
     }
   ])
 
-  tray.setToolTip('Auto-OKR')
+  tray.setToolTip('Auto-OKR v1.1.0')
   tray.setContextMenu(contextMenu)
   
   tray.on('double-click', () => {
     if (mainWindow) {
       mainWindow.show()
       mainWindow.focus()
+      if (process.platform === 'win32') {
+        mainWindow.setSkipTaskbar(false)
+      }
+    }
+  })
+
+  tray.on('click', () => {
+    if (mainWindow) {
+      mainWindow.show()
+      mainWindow.focus()
+      if (process.platform === 'win32') {
+        mainWindow.setSkipTaskbar(false)
+      }
     }
   })
 }
@@ -355,6 +388,15 @@ app.whenReady().then(async () => {
       return mcpManager.getServiceStatus(serviceId)
     } catch (error) {
       return { running: false }
+    }
+  })
+
+  ipcMain.handle('mcp:get-config', async (event, serviceName, serviceConfig) => {
+    try {
+      const config = mcpManager.generateClientConfig(serviceName, serviceConfig)
+      return config ? { success: true, config } : { success: false, message: 'No valid server found' }
+    } catch (error) {
+      return { success: false, message: error.message }
     }
   })
 

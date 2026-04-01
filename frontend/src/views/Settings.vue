@@ -143,38 +143,54 @@
 
     <el-card style="margin-top: 20px">
       <template #header>
+        <span>通用设置</span>
+      </template>
+      <el-form style="max-width: 650px">
+        <el-form-item label="后台运行">
+          <el-switch
+            v-model="runInBackground"
+            @change="saveRunInBackground"
+            active-text="关闭主窗口后保持后台运行"
+          />
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <el-card style="margin-top: 20px">
+      <template #header>
         <span>关于</span>
       </template>
       <div class="about">
         <p><strong>Auto-OKR</strong> - AI 驱动的工作报告生成工具</p>
-        <p>自动从 Git 提交记录生成日报、周报、月报。</p>
-        <p>版本: 1.0.0</p>
+        <p>版本: <el-tag type="primary" size="small">v1.1.0</el-tag></p>
       </div>
       <el-divider />
-      <div class="roadmap">
-        <h4>v2.0 规划</h4>
-        <div class="roadmap-section">
-          <div class="roadmap-title">模板 Skill 化</div>
+      <div class="changelog">
+        <h4>v1.1.0 更新日志</h4>
+        <div class="changelog-section">
+          <div class="changelog-title">🎯 Jira 看板</div>
           <ul>
-            <li>模板抽象为可复用的 Skill</li>
-            <li>支持参数化和多步骤执行</li>
-            <li>内置和自定义 Skill</li>
+            <li>新增 Jira 问题管理看板，支持状态筛选、优先级排序</li>
+            <li>支持右键菜单状态变更、创建 AI 流水线、关联本地项目</li>
+            <li>快捷搜索：我的待办、我的问题、未完成 Bug、最近更新</li>
+            <li>更新时间/创建时间显示完整年份，支持列排序</li>
+            <li>Loading 遮罩、分页组件暗黑模式适配</li>
           </ul>
         </div>
-        <div class="roadmap-section">
-          <div class="roadmap-title">数据源插件化</div>
+        <div class="changelog-section">
+          <div class="changelog-title">⚙️ 系统优化</div>
           <ul>
-            <li>Git（已有）、GitHub、GitLab</li>
-            <li>Jira、禅道、飞书、钉钉</li>
-            <li>自定义数据源支持</li>
+            <li>后台运行：关闭主窗口后保持托盘运行</li>
+            <li>安装时自动关闭正在运行的旧版本进程</li>
+            <li>Jira 连接测试兼容性优化（支持 Jira 6.x 老版本）</li>
           </ul>
         </div>
-        <div class="roadmap-section">
-          <div class="roadmap-title">报告操作插件化</div>
+        <div class="changelog-section">
+          <div class="changelog-title">🔧 界面优化</div>
           <ul>
-            <li>邮件发送、飞书/钉钉消息</li>
-            <li>Confluence、Notion 发布</li>
-            <li>自定义 Webhook</li>
+            <li>表格移除白色分割线，更简洁的视觉效果</li>
+            <li>类型列宽度增大，内容显示更完整</li>
+            <li>右键菜单新增复制 Jira 地址功能</li>
           </ul>
         </div>
       </div>
@@ -217,6 +233,27 @@ const loadJiraConfig = async () => {
     }
   } catch {
     jiraConfigured.value = false;
+  }
+};
+
+// 后台运行设置
+const runInBackground = ref(true);
+
+const loadRunInBackground = async () => {
+  try {
+    const { data } = await jiraApi.getConfig();
+    runInBackground.value = data.run_in_background ?? true;
+  } catch {
+    runInBackground.value = true;
+  }
+};
+
+const saveRunInBackground = async () => {
+  try {
+    await jiraApi.saveConfig({ run_in_background: runInBackground.value });
+    ElMessage.success("设置已保存");
+  } catch {
+    ElMessage.error("保存失败");
   }
 };
 
@@ -412,6 +449,8 @@ onMounted(async () => {
   form.value = { ...settingStore.config };
   // 加载 Jira 配置
   await loadJiraConfig();
+  // 加载后台运行设置
+  await loadRunInBackground();
 });
 
 // 监听 store 配置变化（例如从后端加载后）
