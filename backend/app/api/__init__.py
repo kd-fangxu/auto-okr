@@ -6,6 +6,7 @@ from .reports import router as reports_router
 from .tasks import router as tasks_router
 from .mcp_services import router as mcp_services_router
 from .jira import router as jira_router
+from .a8 import router as a8_router
 
 router = APIRouter()
 
@@ -18,3 +19,4 @@ router.include_router(
     mcp_services_router, prefix="/mcp-services", tags=["mcp-services"]
 )
 router.include_router(jira_router, prefix="/jira", tags=["jira"])
+router.include_router(a8_router, prefix="/a8", tags=["a8"])

@@ -93,7 +93,22 @@
                 :title="report.project_name"
               >
                 <div class="report-item-header">
+                  <el-checkbox
+                    :model-value="selectedForA8.includes(report.id)"
+                    @click.stop
+                    @change="(val: boolean) => toggleA8Selection(report, val)"
+                    :disabled="report.a8_submitted"
+                    style="margin-right: 6px; flex-shrink: 0"
+                  />
                   <el-tag
+                    v-if="report.a8_submitted"
+                    type="success"
+                    size="small"
+                    style="margin-right: 4px"
+                    >已提交</el-tag
+                  >
+                  <el-tag
+                    v-else
                     size="small"
                     :type="reportStore.getTypeTag(report.type)"
                     >{{ reportStore.getTypeName(report.type) }}</el-tag
@@ -131,6 +146,16 @@
             </el-button>
           </el-empty>
         </el-scrollbar>
+
+        <!-- A8 提交底部栏 -->
+        <div v-if="selectedForA8.length > 0" class="a8-bottom-bar">
+          <span class="a8-selected-count">
+            已选 {{ selectedForA8.length }} 份报告
+          </span>
+          <el-button type="primary" size="small" @click="openA8SubmitDialog">
+            提交到 A8
+          </el-button>
+        </div>
       </div>
     </div>
 
@@ -538,6 +563,13 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- A8 提交对话框 -->
+    <A8SubmitDialog
+      v-model="a8DialogVisible"
+      :selected-reports="getA8SelectedReports"
+      @success="onA8SubmitSuccess"
+    />
   </div>
 </template>
 
@@ -568,6 +600,7 @@ defineOptions({
 
 import Vditor from "vditor";
 import "vditor/dist/index.css";
+import A8SubmitDialog from "./okr/A8SubmitDialog.vue";
 
 const reportStore = useReportStore();
 const projectStore = useProjectStore();
@@ -587,6 +620,44 @@ let vditor: Vditor | null = null;
 const saveStatus = ref<"idle" | "saving" | "saved" | "error">("idle");
 const saveErrorMsg = ref("");
 const sortOrder = ref<"desc" | "asc">("desc");
+
+// A8 提交相关
+const selectedForA8 = ref<number[]>([]);
+const a8DialogVisible = ref(false);
+
+const toggleA8Selection = (report: any, selected: boolean) => {
+  if (selected) {
+    if (!selectedForA8.value.includes(report.id)) {
+      selectedForA8.value.push(report.id);
+    }
+  } else {
+    selectedForA8.value = selectedForA8.value.filter((id) => id !== report.id);
+  }
+};
+
+const getA8SelectedReports = computed(() => {
+  return reportStore.reports
+    .filter((r) => selectedForA8.value.includes(r.id))
+    .map((r) => ({
+      id: r.id,
+      type: reportStore.getTypeName(r.type),
+      dateRange: `${r.start_date || ""} ~ ${r.end_date || ""}`,
+      totalHours: r.total_hours || 0,
+      startDate: r.start_date,
+      endDate: r.end_date,
+      a8Submitted: r.a8_submitted,
+    }));
+});
+
+const openA8SubmitDialog = () => {
+  a8DialogVisible.value = true;
+};
+
+const onA8SubmitSuccess = () => {
+  // 刷新列表或标记报告为已提交
+  selectedForA8.value = [];
+  handleSearch();
+};
 
 const toggleSort = () => {
   sortOrder.value = sortOrder.value === "desc" ? "asc" : "desc";
@@ -1655,5 +1726,24 @@ onUnmounted(() => {
   100% {
     opacity: 0;
   }
+}
+
+/* A8 提交底部栏 */
+.a8-bottom-bar {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-color);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  z-index: 10;
+}
+
+.a8-selected-count {
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 </style>

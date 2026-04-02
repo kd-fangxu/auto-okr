@@ -143,6 +143,46 @@
 
     <el-card style="margin-top: 20px">
       <template #header>
+        <div class="card-header">
+          <span>A8 工时配置</span>
+          <el-tag v-if="a8Configured" type="success" size="small">已配置</el-tag>
+          <el-tag v-else type="warning" size="small">未配置</el-tag>
+        </div>
+      </template>
+      <el-form :model="a8Form" label-width="100px" style="max-width: 650px">
+        <el-form-item label="A8 URL">
+          <el-input
+            v-model="a8Form.url"
+            placeholder="例如: http://120.35.0.67:28101"
+          />
+        </el-form-item>
+        <el-form-item label="用户名">
+          <el-input
+            v-model="a8Form.username"
+            placeholder="A8 用户名"
+          />
+        </el-form-item>
+        <el-form-item label="密码">
+          <el-input
+            v-model="a8Form.password"
+            type="password"
+            show-password
+            placeholder="A8 密码"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="saveA8Config" :loading="a8Saving">
+            保存配置
+          </el-button>
+          <el-button @click="testA8Connection" :loading="a8Testing">
+            测试连接
+          </el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <el-card style="margin-top: 20px">
+      <template #header>
         <span>通用设置</span>
       </template>
       <el-form style="max-width: 650px">
@@ -209,6 +249,7 @@ import { ref, computed, onMounted, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useSettingStore } from "../stores/setting";
 import { jiraApi } from "../api/jira";
+import { a8Api } from "../api/a8";
 
 const settingStore = useSettingStore();
 
@@ -287,6 +328,74 @@ const testJiraConnection = async () => {
     ElMessage.error(err?.response?.data?.detail || "连接失败");
   } finally {
     jiraTesting.value = false;
+  }
+};
+
+// A8 工时配置
+const a8Configured = ref(false);
+const a8Saving = ref(false);
+const a8Testing = ref(false);
+const a8Form = ref({
+  url: "",
+  username: "",
+  password: "",
+  template_id: "6207023474915167786",
+  auto_approve: false,
+});
+
+const loadA8Config = async () => {
+  try {
+    const { data } = await a8Api.getA8Config();
+    a8Configured.value = data.configured || false;
+    if (data.configured && data.data) {
+      a8Form.value.url = data.data.url || "";
+      a8Form.value.username = data.data.username || "";
+      a8Form.value.template_id = data.data.template_id || "6207023474915167786";
+      a8Form.value.auto_approve = data.data.auto_approve || false;
+      // password is masked, don't fill it
+    }
+  } catch {
+    a8Configured.value = false;
+  }
+};
+
+const saveA8Config = async () => {
+  if (!a8Form.value.url || !a8Form.value.username || !a8Form.value.password) {
+    ElMessage.warning("请填写完整的 A8 配置信息");
+    return;
+  }
+  a8Saving.value = true;
+  try {
+    await a8Api.saveA8Config(a8Form.value);
+    a8Configured.value = true;
+    ElMessage.success("A8 配置保存成功");
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || "保存失败");
+  } finally {
+    a8Saving.value = false;
+  }
+};
+
+const testA8Connection = async () => {
+  if (!a8Form.value.url || !a8Form.value.username || !a8Form.value.password) {
+    ElMessage.warning("请填写完整的 A8 配置信息");
+    return;
+  }
+  a8Testing.value = true;
+  try {
+    const { data } = await a8Api.testA8Connection({
+      username: a8Form.value.username,
+      password: a8Form.value.password,
+    });
+    if (data.success) {
+      ElMessage.success(data.message || "连接成功");
+    } else {
+      ElMessage.error(data.message || "连接失败");
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.response?.data?.detail || "连接失败");
+  } finally {
+    a8Testing.value = false;
   }
 };
 
@@ -449,6 +558,8 @@ onMounted(async () => {
   form.value = { ...settingStore.config };
   // 加载 Jira 配置
   await loadJiraConfig();
+  // 加载 A8 配置
+  await loadA8Config();
   // 加载后台运行设置
   await loadRunInBackground();
 });

@@ -9,6 +9,11 @@ interface Report {
   template_id: number;
   type: 'daily' | 'weekly' | 'monthly';
   content: string;
+  detail?: string;
+  start_date?: string;
+  end_date?: string;
+  total_hours?: number;
+  a8_submitted?: boolean;
   created_at: string;
   updated_at: string;
   metadata?: any;
