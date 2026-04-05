@@ -6,8 +6,9 @@ A8 工时系统 Python 客户端
 import json
 import re
 import time
+import math
 import logging
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from pathlib import Path
 import urllib.parse
@@ -18,15 +19,17 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-# A8 系统常量
-A8_URL = "http://120.35.0.67:28101"
-A8_SYSTEM_TEMPLATE_ID = "6207023474915167786"
-A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
+# A8 系统常量（默认值）
+A8_URL = "http://pp.bosssoft.com.cn:28101"
+A8_SYSTEM_TEMPLATE_ID = "17753127188530"
+A8_RIGHT_ID = "-1900397636481823472"
 A8_HOURS_OF_DAY = 8
 DEFAULT_JOB_TYPE_NAME = "开发"
 
 # Cookie 缓存文件
-COOKIE_CACHE_FILE = Path(__file__).parent.parent.parent / "data" / "a8_cookie_cache.json"
+COOKIE_CACHE_FILE = (
+    Path(__file__).parent.parent.parent / "data" / "a8_cookie_cache.json"
+)
 
 
 class A8Config(BaseModel):
@@ -34,6 +37,7 @@ class A8Config(BaseModel):
     username: str = ""
     password: str = ""
     template_id: str = A8_SYSTEM_TEMPLATE_ID
+    right_id: str = A8_RIGHT_ID
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
 
@@ -81,7 +85,6 @@ class A8LoginUtils:
         cookie_str = "; ".join([f"{k}={v}" for k, v in cookies.items()])
 
         if not cookie_str:
-            # 尝试从 HTML 中提取 session 信息
             raise Exception("A8 登录失败：未获取到有效 Cookie")
 
         return cookie_str
@@ -190,7 +193,8 @@ class A8TodoUtils:
             return [
                 item
                 for item in items
-                if "工时" in item.get("subject", "") or "工时" in item.get("description", "")
+                if "工时" in item.get("subject", "")
+                or "工时" in item.get("description", "")
             ]
         except Exception:
             return []
@@ -199,7 +203,10 @@ class A8TodoUtils:
     def batch_approval(cls, todo_list: List[Dict], cookie: str):
         """批量审批待办"""
         url = f"{cls._a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=pendingAffairExt&rnd=1"
-        headers = {"Cookie": cookie, "Content-Type": "application/x-www-form-urlencoded"}
+        headers = {
+            "Cookie": cookie,
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
 
         for todo in todo_list:
             affair_id = todo.get("id")
@@ -226,9 +233,11 @@ class A8Client:
     def __init__(
         self,
         a8_url: str = A8_URL,
+        right_id: str = A8_RIGHT_ID,
         auto_ignore_push_warning: bool = False,
     ):
         self.a8_url = a8_url
+        self.right_id = right_id
         self.auto_ignore_push_warning = auto_ignore_push_warning
         self.session = requests.Session()
         self.session.headers.update(
@@ -322,23 +331,27 @@ class A8Client:
     ) -> Dict[str, Any]:
         """
         发送或暂存工时报告
-
-        report_detail_list: 工时明细列表，每项包含:
-            - activity_date: 日期
-            - work_category: 工作分类
-            - problem_category: 问题类别
-            - cost_time: 耗时
-            - work_content: 工作内容
-            - remark: 备注
-            - jira_job_code: Jira Issue Code (可选)
         """
+        # 参数校验（与 Java 一致）
+        if not username:
+            raise Exception("A8系统用户名不能为空")
+        if not password:
+            raise Exception("A8系统密码不能为空")
+        if not template_id:
+            raise Exception("A8系统工时模板ID不能为空")
+
+        # 若未确认但存在配置自动确认，则自动确认（与 Java line 126 一致）
+        confirmed = confirmed or self.auto_ignore_push_warning
+
         cookie = self._login(username, password)
 
         # 1. 获取 CollaborationInfo
         collab_info = self._get_collaboration_info(template_id, cookie)
 
-        # 2. 获取模板创建详情
-        create_res = self._get_create_detail_by_template_id(template_id, cookie)
+        # 2. 获取模板创建详情（使用配置的 right_id）
+        create_res = self._get_create_detail_by_template_id(
+            template_id, self.right_id, cookie
+        )
 
         # 3. 构建保存实体
         save_entity = self._build_save_entity(
@@ -372,87 +385,109 @@ class A8Client:
         }
 
     def _get_collaboration_info(self, template_id: str, cookie: str) -> Dict:
-        """获取协同信息"""
-        from_type = "templateNewColl"
+        """获取协同信息（与 Java getCollaborationInfo 一致）"""
+        # 与 Java line 411 一致：系统模板使用 bizconfig，自定义模板使用 templateNewColl
+        from_type = (
+            "bizconfig" if template_id == A8_SYSTEM_TEMPLATE_ID else "templateNewColl"
+        )
         url = f"{self.a8_url}/seeyon/collaboration/collaboration.do?method=newColl&from={from_type}&templateId={template_id}"
         response = self._request("GET", url, cookie)
         html = response.text
 
         collab_info = {}
 
-        # 解析关键变量
-        patterns = {
-            "summary_id": r"var\s+summaryId\s*=\s*\"([0-9-]+)\"",
-            "form_record_id": r"var\s+formRecordid\s*=\s*\"([0-9-]+)\"",
-            "form_app_id": r"var\s+formAppid\s*=\s*'([0-9-]+)'",
-            "match_request_token": r"var\s+matchRequestToken\s*=\s*'([^']+)'",
-            "body_type": r"var\s+bodyType\s*=\s*'([^']+)'",
-        }
+        # 解析关键变量（与 Java 一致，正则匹配失败时抛出异常）
+        summary_id = self._get_single_value_by_regexp(
+            html, r"var\s+summaryId\s*=\s*\"([0-9-]+)\"", "summaryId"
+        )
+        form_record_id = self._get_single_value_by_regexp(
+            html, r"var\s+formRecordid\s*=\s*\"([0-9-]+)\"", "formRecordid"
+        )
+        # 与 Java line 420 一致：formAppid 正则包含横杠 [0-9-]+
+        form_app_id = self._get_single_value_by_regexp(
+            html, r"var\s+formAppid\s*=\s*'([0-9-]+)'", "formAppid"
+        )
+        match_request_token = self._get_single_value_by_regexp(
+            html, r"var\s+matchRequestToken\s*=\s*'([^']+)'", "matchRequestToken"
+        )
+        body_type = self._get_single_value_by_regexp(
+            html, r"var\s+bodyType\s*=\s*'([^']+)'", "bodyType"
+        )
 
-        for key, pattern in patterns.items():
-            matcher = re.search(pattern, html)
-            if matcher:
-                collab_info[key] = matcher.group(1)
+        collab_info["summary_id"] = summary_id
+        collab_info["form_record_id"] = form_record_id
+        collab_info["form_app_id"] = form_app_id
+        collab_info["body_type"] = body_type
 
         soup = BeautifulSoup(html, "html.parser")
 
-        # 解析 workflow_definition
-        workflow_def_el = soup.select_one("#workflow_definition")
-        if workflow_def_el:
-            workflow_def = {}
-            for inp in workflow_def_el.select("input"):
-                id_val = inp.get("id")
-                value = inp.get("value", "")
-                if id_val:
-                    workflow_def[id_val] = value
-            workflow_def["workflow_node_condition_input"] = json.dumps(
-                {"matchRequestToken": collab_info.get("match_request_token", "")}
-            )
-            collab_info["workflow_definition"] = workflow_def
+        # workflow_definition（与 Java getFinalSubmitBaseItemInfoFromHtmlContent 一致）
+        null_to_false_keys = {"toReGo", "workflow_last_input"}
+        workflow_def = self._get_final_submit_base_item_info(
+            soup, "#workflow_definition", null_to_false_keys
+        )
+        workflow_def["workflow_node_condition_input"] = json.dumps(
+            {"matchRequestToken": match_request_token}
+        )
+        collab_info["workflow_definition"] = workflow_def
 
-        # 解析 colMainData
-        col_main_el = soup.select_one("#colMainData")
-        if col_main_el:
-            col_main_data = {}
-            for inp in col_main_el.select("input"):
-                id_val = inp.get("id")
-                value = inp.get("value", "")
-                if id_val:
-                    col_main_data[id_val] = value
-            collab_info["colMainData"] = col_main_data
+        # colMainData
+        col_main_data = self._get_final_submit_base_item_info(
+            soup, "#colMainData", null_to_false_keys
+        )
+        collab_info["colMainData"] = col_main_data
 
-        # 解析 comment_deal
-        comment_deal_el = soup.select_one("#comment_deal")
-        if comment_deal_el:
-            comment_deal = {}
-            for inp in comment_deal_el.select("input"):
-                id_val = inp.get("id")
-                value = inp.get("value", "")
-                if id_val:
-                    comment_deal[id_val] = value
-            collab_info["comment_deal"] = comment_deal
+        # comment_deal
+        comment_deal = self._get_final_submit_base_item_info(
+            soup, "#comment_deal", null_to_false_keys
+        )
+        collab_info["comment_deal"] = comment_deal
 
-        # 空值字段设为 false
-        for key in ["toReGo", "workflow_last_input"]:
-            if key not in collab_info.get("workflow_definition", {}):
-                collab_info["workflow_definition"][key] = "false"
-
-        # 空域
+        # attFileDomain
         collab_info["attFileDomain"] = []
+
+        # assDocDomain
         collab_info["assDocDomain"] = []
 
         return collab_info
 
-    def _get_create_detail_by_template_id(
-        self, template_id: str, cookie: str
+    def _get_single_value_by_regexp(self, html: str, pattern: str, name: str) -> str:
+        """与 Java getSingleValueByRegexp 一致，匹配失败抛出异常"""
+        matcher = re.search(pattern, html)
+        if matcher:
+            return matcher.group(1)
+        raise Exception(f"未找到{name}")
+
+    def _get_final_submit_base_item_info(
+        self, soup: BeautifulSoup, css_query: str, null_to_false_keys: set
     ) -> Dict:
-        """获取模板创建详情"""
+        """与 Java getFinalSubmitBaseItemInfoFromHtmlContent 一致"""
+        result = {}
+        elements = soup.select(css_query)
+        if not elements:
+            return result
+        inputs = elements[0].select("input")
+        for inp in inputs:
+            inp_id = inp.get("id")
+            value = inp.get("value", "") or ""
+            if not inp_id:
+                continue
+            # 与 Java 一致：nullToFalseStrKeys 中的字段空值转为 "false"
+            if inp_id in null_to_false_keys and not value:
+                value = "false"
+            result[inp_id] = value
+        return result
+
+    def _get_create_detail_by_template_id(
+        self, template_id: str, right_id: str, cookie: str
+    ) -> Dict:
+        """获取模板创建详情（与 Java getCreateDetailByTemplateId 一致）"""
         url = f"{self.a8_url}/seeyon/rest/cap4/form/createOrEdit"
 
         params = {
             "_r": "v",
             "type": "create",
-            "rightId": A8_RIGHT_ID,
+            "rightId": right_id,
             "moduleId": template_id,
             "subState": "",
             "isSubFlow": "false",
@@ -464,8 +499,16 @@ class A8Client:
             "forceDb": True,
         }
 
-        response = self._request("GET", url, cookie, params=params)
-        return response.json()
+        # 与 Java 一致：POST + JSON body
+        response = self._request("POST", url, cookie, json=params)
+        res_json = response.json()
+
+        # 与 Java line 662-664 一致：检查 code
+        code = res_json.get("data", {}).get("code", "")
+        if code != "200":
+            raise Exception(f"获取模板创建信息失败: {res_json}")
+
+        return res_json
 
     def _build_save_entity(
         self,
@@ -479,69 +522,88 @@ class A8Client:
         confirmed: bool,
         cookie: str,
     ) -> Dict:
-        """构建保存实体"""
+        """构建保存实体（与 Java buildSaveEntity + transferReportDetailDOListToFormson 一致）"""
 
         data_detail = create_res.get("data", {}).get("data", {})
         table_info = data_detail.get("tableInfo", {})
         view_info = data_detail.get("viewInfo", {})
 
-        # 找到当前视图
+        # 与 Java line 684 一致：查找匹配的视图，找不到则抛异常
         current_view_id = view_info.get("viewId")
         views = data_detail.get("views", [])
-        current_view = next(
-            (v for v in views if v.get("viewId") == current_view_id), views[0]
-        )
+        if not views:
+            raise Exception(
+                f"模板视图列表为空，无法获取视图信息。请检查 A8 模板 ID ({template_id}) 是否正确，以及该模板是否有配置视图。"
+            )
 
-        # 构建 content
+        matching_views = [v for v in views if v.get("viewId") == current_view_id]
+        if not matching_views:
+            raise Exception("找不到View信息！")
+        current_view = matching_views[0]
+
+        # 构建 content（与 Java line 691-721 一致）
         res_content = data_detail.get("content", {})
-        content = {
-            "isMerge": "1",
-            "NeedCheckRule": "0" if save_as_draft else ("0" if confirmed else "1"),
-            "NeedSn": "0",
-            "NeedCheckCustom": "1",
-            "title": "工时报告-{项目名称}-{报告内容}-{填报人}-{填报日期}",
-            "SaveType": "5" if save_as_draft else "1",
-            "OptType": "saveAs" if save_as_draft else None,
-            "checkNull": "0" if save_as_draft else "1",
-            "moduleTemplateId": template_id,
-            "moduleId": collab_info.get("summary_id", ""),
-        }
-        if save_as_draft:
-            content["OptType"] = "saveAs"
-        elif confirmed:
-            content["NeedCheckRule"] = "0"
+        right_id_value = current_view.get("rightId", "")
+        view_id_value = current_view.get("viewId", "")
 
-        # 主表字段
+        # 从响应 content 转换为保存的 content 类型（与 Java line 691 一致）
+        content = res_content.copy() if res_content else {}
+
+        # 与 Java line 698-714 一致
+        content["isMerge"] = "1"
+        content["NeedCheckRule"] = "0" if save_as_draft else ("0" if confirmed else "1")
+        content["NeedSn"] = "0"
+        content["NeedCheckCustom"] = "1"
+        content["title"] = "工时报告-{项目名称}-{报告内容}-{填报人}-{填报日期}"
+        content["checkNull"] = "0" if save_as_draft else "1"
+        content["moduleTemplateId"] = template_id
+        content["moduleId"] = collab_info.get("summary_id", "")
+        content["rightId"] = right_id_value
+        content["viewId"] = view_id_value
+
+        if save_as_draft:
+            content["SaveType"] = "5"
+            content["OptType"] = "saveAs"
+        else:
+            content["SaveType"] = "1"
+            # saveType=1 是发送，此时不需要 OptType（与 Java line 711 一致）
+            content.pop("OptType", None)
+
+        # 主表字段（与 Java line 725-767 一致）
         res_field_info = table_info.get("formmain", {}).get("fieldInfo", {})
         formmain = {
-            "field0039": res_field_info.get("field0039", {}).get("value", ""),  # 表单标题
-            "field0002": res_field_info.get("field0002", {}).get("value", ""),  # 填报人
-            "field0001": datetime.now().strftime("%Y-%m-%d"),  # 填报日期
-            "field0085": res_field_info.get("field0085", {}).get("value", ""),  # 填报人工号
-            "field0019": "",  # 单据编号
-            "field0087": res_field_info.get("field0087", {}).get("value", ""),  # 填报人部门
-            "field0052": "",  # 填写提示
-            "field0158": res_field_info.get("field0158", {}).get("value", ""),  # 是否项目工时
-            "field0020": res_field_info.get("field0020", {}).get("value", ""),  # 项目编号
-            "field0003": res_field_info.get("field0003", {}).get("value", ""),  # 项目名称
-            "field0075": res_field_info.get("field0075", {}).get("value", ""),  # 项目隶属部门
-            "field0044": res_field_info.get("field0044", {}).get("value", ""),  # 项目状态
-            "field0079": res_field_info.get("field0079", {}).get("value", ""),  # 项目经理
-            "field0081": res_field_info.get("field0081", {}).get("value", ""),  # 项目类型
-            "field0130": res_field_info.get("field0130", {}).get("value", ""),  # 项目总监
-            "field0102": res_field_info.get("field0102", {}).get("value", ""),  # 项目角色
-            "field0028": res_field_info.get("field0028", {}).get("value", ""),  # 总工时
-            "field0004": report_summary,  # 工时标题
-            "field0106": res_field_info.get("field0106", {}).get("value", ""),  # 提示
+            "field0039": res_field_info.get("field0039", {}).get("value", ""),
+            "field0002": res_field_info.get("field0002", {}).get("value", ""),
+            "field0001": datetime.now().strftime("%Y-%m-%d"),
+            "field0085": res_field_info.get("field0085", {}).get("value", ""),
+            "field0019": "",
+            "field0087": res_field_info.get("field0087", {}).get("value", ""),
+            "field0052": "",  # 与 Java line 740-741 一致：置空
+            "field0158": res_field_info.get("field0158", {}).get("value", ""),
+            "field0020": res_field_info.get("field0020", {}).get("value", ""),
+            "field0003": res_field_info.get("field0003", {}).get("value", ""),
+            "field0075": res_field_info.get("field0075", {}).get("value", ""),
+            "field0044": res_field_info.get("field0044", {}).get("value", ""),
+            "field0079": res_field_info.get("field0079", {}).get("value", ""),
+            "field0081": res_field_info.get("field0081", {}).get("value", ""),
+            "field0130": res_field_info.get("field0130", {}).get("value", ""),
+            "field0102": res_field_info.get("field0102", {}).get("value", ""),
+            "field0028": res_field_info.get("field0028", {}).get("value", ""),
+            "field0004": report_summary,
+            "field0106": res_field_info.get("field0106", {}).get("value", ""),
         }
 
-        # 聚合工时明细
-        merged_items = self._merge_report_detail(
-            report_detail_list, category_map
-        )
+        # 子表页信息（与 Java line 771-779 一致）
+        page_info = {
+            "formson_0472": {
+                "page": 1,
+                "size": 20,
+                "filterFields": [],
+                "sortFields": [],
+            }
+        }
 
-        # 构建子表数据
-        formson_list = []
+        # 获取工时子表（与 Java line 787 一致）
         res_formson = next(
             (
                 fs
@@ -552,22 +614,21 @@ class A8Client:
         )
 
         if not res_formson:
-            raise Exception("未找到工时子表 formson_0472")
+            raise Exception("未找到模板表单数据！")
 
         res_items = res_formson.get("pageData", {}).get("items", [])
         if not res_items:
-            raise Exception("模板工时条目为空")
+            raise Exception("模板工时条目为空！")
 
-        # 获取任务类型映射
-        first_item_fields = res_items[0].get("field0134", {})
-        job_type_enums = first_item_fields.get("enums", [])
+        # 获取任务类型映射（与 Java line 848-851 一致）
+        first_item = res_items[0]
+        job_type_enums = first_item.get("field0134", {}).get("enums", [])
         job_type_name_id_map = {
             e.get("showValue", ""): e.get("id", "") for e in job_type_enums
         }
 
-        # 获取关联任务 ID
-        first_item_field0012 = res_items[0].get("field0012", {})
-        relation_data_str = first_item_field0012.get("relationData", "")
+        # 获取关联任务 ID（与 Java line 797-808 一致）
+        relation_data_str = first_item.get("field0012", {}).get("relationData", "")
         job_relation_ship_id = None
         if relation_data_str:
             try:
@@ -577,83 +638,33 @@ class A8Client:
                 pass
 
         if not job_relation_ship_id:
-            raise Exception("未获取到工时条目任务关联关系 ID")
+            raise Exception("未获取到工时条目任务关联关系id！")
 
-        # 计算每天总工时
-        day_cost_map: Dict[str, float] = {}
-        for item in merged_items:
-            day_key = item["activity_date"]
-            day_cost_map[day_key] = day_cost_map.get(day_key, 0) + float(
-                item["cost_time"]
-            )
+        # 聚合工时明细（与 Java mergeReportDetail 一致）
+        merged_items = self._merge_report_detail(
+            report_detail_list, category_map, job_type_name_id_map
+        )
 
-        total_cost = sum(day_cost_map.values())
-
-        # 子表页信息
-        page_info = {
-            "formson_0472": {
-                "page": 1,
-                "size": 20,
-                "filterFields": [],
-                "sortFields": [],
-            }
-        }
-
-        # 模板条目作为基础
-        item_template = res_items[0]
-
-        # 计算需要的行数
-        need_rows = len(merged_items)
-        template_rows = len(res_items)
-
-        # 构建子表行
+        # 构建初始子表行（与 Java line 810-845 一致）
         formson_items = []
-        for i, item in enumerate(merged_items):
-            # 使用模板创建的行或新增行
-            if i < template_rows:
-                template_row = res_items[i]
-                record_id = template_row.get("recordId", "")
-                group_sort = template_row.get("groupSort", "")
-            else:
-                # 需要新增行
-                record_id = self._add_formson_row(
-                    collab_info, template_id, current_view, formson_items[-1] if formson_items else None, cookie
-                )
-                group_sort = str(i)
-                # 绑定任务关系
-                self._bind_job_relation_data(
-                    collab_info, template_id, current_view, record_id, job_relation_ship_id, cookie
-                )
-
-            # 计算当日已投入工时
-            day_cost = day_cost_map.get(item["activity_date"], 0)
-
-            # 获取任务类型 ID
-            job_type_id = job_type_name_id_map.get(DEFAULT_JOB_TYPE_NAME)
-            if item.get("job_type"):
-                job_type_id = job_type_name_id_map.get(
-                    item["job_type"], job_type_id
-                )
-
-            formson_items.append({
-                "id": record_id,
-                "groupSort": group_sort,
-                "field0010": template_row.get("field0010", {}).get("value", ""),  # 序号
-                "field0134": job_type_id,  # 任务类型
-                "field0012": template_row.get("field0012", {}).get("value", ""),  # 任务名称
-                "field0168": template_row.get("field0168", {}).get("showValue", ""),  # 计划完成日期
-                "field0160": template_row.get("field0160", {}).get("value", ""),  # 任务完成比
-                "field0166": template_row.get("field0166", {}).get("value", ""),  # 实际任务工时
-                "field0049": item["activity_date"],  # 工时日期
-                "field0127": str(day_cost),  # 当日已投入工时
-                "field0053": str(item["cost_time"]),  # 本次投入工时
-                "field0152": str(round(float(item["cost_time"]) / A8_HOURS_OF_DAY, 2)),  # 投入人天
-                "field0064": item["description"],  # 工时描述
-                "field0027": item.get("result", ""),  # 成果
-            })
-
-        # 更新主表
-        formmain["field0028"] = str(total_cost)  # 合计工时
+        for item in res_items:
+            formson_item = {
+                "id": item.get("recordId", ""),
+                "groupSort": item.get("groupSort", ""),
+                "field0010": item.get("field0010", {}).get("value", ""),
+                "field0134": item.get("field0134", {}).get("value", ""),
+                "field0012": item.get("field0012", {}).get("value", ""),
+                "field0168": item.get("field0168", {}).get("showValue", ""),
+                "field0160": item.get("field0160", {}).get("value", ""),
+                "field0166": item.get("field0166", {}).get("value", ""),
+                "field0049": item.get("field0049", {}).get("showValue", ""),
+                "field0127": item.get("field0127", {}).get("value", ""),
+                "field0053": item.get("field0053", {}).get("value", ""),
+                "field0152": item.get("field0152", {}).get("value", ""),
+                "field0064": item.get("field0064", {}).get("value", ""),
+                "field0027": item.get("field0027", {}).get("value", ""),
+            }
+            formson_items.append(formson_item)
 
         save_entity = {
             "content": content,
@@ -663,84 +674,230 @@ class A8Client:
             "attachments": [],
         }
 
-        return save_entity
+        # 转换工时明细到子表（与 Java transferReportDetailDOListToFormson 一致）
+        transferred_save_entity = self._transfer_report_detail_to_formson(
+            collab_info,
+            save_entity,
+            current_view,
+            job_type_name_id_map,
+            category_map,
+            job_relation_ship_id,
+            merged_items,
+            report_summary,
+            cookie,
+        )
+
+        return transferred_save_entity
 
     def _merge_report_detail(
-        self, report_detail_list: List[Dict], category_map: Dict[str, str]
+        self,
+        report_detail_list: List[Dict],
+        category_map: Dict[str, str],
+        job_type_name_id_map: Dict[str, str],
     ) -> List[Dict]:
         """
-        按日期和任务类型聚合工时明细
+        合并工时条目，按工时日期、工作类别和问题类别对照结果聚合
+        与 Java mergeReportDetail 一致
         """
         from collections import defaultdict
 
-        merged: Dict[str, Dict] = {}
-
+        # 按日期 + 任务类型ID 分组（与 Java line 872 一致）
+        grouped: Dict[str, List[Dict]] = defaultdict(list)
         for item in report_detail_list:
-            date_key = item.get("activity_date", "")
-            # 获取任务类型
+            activity_date = item.get("activity_date", "")
             work_cat = item.get("work_category", "")
             problem_cat = item.get("problem_category", "")
-            map_key = f"{work_cat}-{problem_cat}"
-            job_type = category_map.get(map_key, DEFAULT_JOB_TYPE_NAME)
+            job_type_id = self._get_job_type_id_by_work_category(
+                job_type_name_id_map, category_map, work_cat, problem_cat
+            )
+            group_key = f"{activity_date}{job_type_id}"
+            grouped[group_key].append(item)
 
-            group_key = f"{date_key}|{job_type}"
+        result = []
+        for key, items in grouped.items():
+            first_item = items[0]
+            activity_date = first_item.get("activity_date", "")
+            work_cat = first_item.get("work_category", "")
+            problem_cat = first_item.get("problem_category", "")
+            job_type_id = self._get_job_type_id_by_work_category(
+                job_type_name_id_map, category_map, work_cat, problem_cat
+            )
 
-            if group_key not in merged:
-                merged[group_key] = {
-                    "activity_date": date_key,
-                    "job_type": job_type,
-                    "cost_time": 0.0,
-                    "description": "",
-                    "result": "",
-                    "items": [],
+            # 耗时合计
+            cost_time = sum(float(i.get("cost_time", 0)) for i in items)
+
+            # 工时描述合并（与 Java line 886-894 一致）
+            work_content_list = []
+            for idx, tmp in enumerate(items):
+                jira_code = tmp.get("jira_job_code", "")
+                work_content = tmp.get("work_content", "")
+                remark = tmp.get("remark", "")
+
+                parts = []
+                if jira_code:
+                    parts.append(f"[{jira_code}] ")
+                parts.append(work_content)
+                if remark:
+                    parts.append(f"\n{remark}")
+
+                line = f"{idx + 1}、{''.join(parts)}"
+                work_content_list.append(line)
+
+            description = "\n\n".join(work_content_list)
+
+            result.append(
+                {
+                    "activity_date": activity_date,
+                    "job_type_id": job_type_id,
+                    "cost_time": cost_time,
+                    "description": description,
                 }
+            )
 
-            cost = float(item.get("cost_time", 0))
-            merged[group_key]["cost_time"] += cost
-            merged[group_key]["items"].append(item)
-
-            # 构建描述（合并多条）
-            jira_code = item.get("jira_job_code", "")
-            work_content = item.get("work_content", "")
-            remark = item.get("remark", "")
-
-            desc_parts = []
-            if jira_code:
-                desc_parts.append(f"[{jira_code}]")
-            desc_parts.append(work_content)
-            if remark:
-                desc_parts.append(f"\n{ remark}")
-
-            existing_desc = merged[group_key]["description"]
-            if existing_desc:
-                merged[group_key]["description"] += f"\n\n{'; '.join(desc_parts)}"
-            else:
-                merged[group_key]["description"] = "; ".join(desc_parts)
-
-        # 按日期排序
-        result = sorted(merged.values(), key=lambda x: x["activity_date"])
+        # 按日期排序（与 Java line 900-902 一致）
+        result.sort(key=lambda x: x["activity_date"])
         return result
 
+    def _get_job_type_id_by_work_category(
+        self,
+        job_type_name_id_map: Dict[str, str],
+        category_map: Dict[str, str],
+        work_category: str,
+        problem_category: str,
+    ) -> str:
+        """
+        根据工作类别获取任务类型id
+        与 Java getJobTypeIdByWorkCategory 一致
+        """
+        map_key = f"{work_category}-{problem_category}"
+        job_type_name = category_map.get(map_key)
+        if job_type_name:
+            job_type_id = job_type_name_id_map.get(job_type_name)
+            if job_type_id:
+                return job_type_id
+
+        default_job_type_id = job_type_name_id_map.get(DEFAULT_JOB_TYPE_NAME)
+        if not default_job_type_id:
+            raise Exception("未获取到默认任务类型ID")
+        return default_job_type_id
+
+    def _transfer_report_detail_to_formson(
+        self,
+        collab_info: Dict,
+        save_entity: Dict,
+        views: Dict,
+        job_type_name_id_map: Dict[str, str],
+        category_map: Dict[str, str],
+        job_relation_ship_id: str,
+        merged_items: List[Dict],
+        report_summary: str,
+        cookie: str,
+    ) -> Dict:
+        """
+        报表详情转换为a8工时条目数据（动态新增、删除模板工时条目）
+        与 Java transferReportDetailDOListToFormson 一致
+        """
+        # 预处理工时数据，计算每天投入总工时（与 Java line 921-927 一致）
+        day_cost_map: Dict[str, float] = {}
+        for item in merged_items:
+            date_key = item["activity_date"]
+            day_cost_map[date_key] = day_cost_map.get(date_key, 0) + float(
+                item["cost_time"]
+            )
+
+        # 计算本次提交的总工时
+        total_cost = sum(day_cost_map.values())
+
+        formmain = save_entity["formmain_0471"]
+        formson_items = save_entity["formson_0472"]
+
+        # 修改主表内容（与 Java line 937-940 一致）
+        formmain["field0004"] = report_summary
+        formmain["field0028"] = str(total_cost)
+
+        # 模板已创建的条目数量
+        created_row_size = len(formson_items)
+
+        # 检查是否需要删除多余的条目（与 Java line 946-957 一致）
+        if len(merged_items) < created_row_size:
+            current_row_size = created_row_size
+            while current_row_size > len(merged_items):
+                remove_item_index = current_row_size - 1
+                pre_delete_item = formson_items[remove_item_index]
+                self._delete_formson_row(
+                    collab_info, save_entity, views, pre_delete_item["id"], cookie
+                )
+                current_row_size -= 1
+                formson_items.pop(remove_item_index)
+
+        # 获取首条工时条目作为后续新增条目的模板
+        item_template = formson_items[0]
+
+        for i in range(len(merged_items)):
+            if i > created_row_size - 1:
+                # 模板创建的条目不足，新增（与 Java line 959-967 一致）
+                row_data_id = self._add_formson_row(
+                    collab_info, save_entity, views, cookie
+                )
+                # 绑定参与任务关系数据
+                self._bind_job_relation_data(
+                    save_entity, views, row_data_id, job_relation_ship_id, cookie
+                )
+                # 拷贝模板值
+                new_item = item_template.copy()
+                new_item["id"] = row_data_id
+                formson_items.append(new_item)
+
+            item = formson_items[i]
+            a8_work_hour_item = merged_items[i]
+
+            # 当日已投入工时
+            day_cost = day_cost_map.get(a8_work_hour_item["activity_date"], 0)
+            item["field0127"] = str(day_cost)
+
+            # 任务类型（与 Java line 976 一致，使用 job_type_id）
+            item["field0134"] = a8_work_hour_item["job_type_id"]
+
+            # 本次投入工时
+            item["field0053"] = str(a8_work_hour_item["cost_time"])
+
+            # 投入人天（与 Java line 980 一致，向上取整）
+            cost_time = a8_work_hour_item["cost_time"]
+            item["field0152"] = str(math.ceil(cost_time / A8_HOURS_OF_DAY * 100) / 100)
+
+            # 工时描述
+            item["field0064"] = a8_work_hour_item["description"]
+
+            # 工时日期
+            item["field0049"] = a8_work_hour_item["activity_date"]
+
+        return save_entity
+
     def _check_affair_and_lock(self, collab_info: Dict, cookie: str):
-        """检查事务并加锁"""
-        url = f"{self.a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager&rnd=1"
+        """检查事务并加锁（与 Java checkAffairAndLock4NewColJson 一致）"""
+        import secrets
+
+        url = f"{self.a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager&rnd={abs(int.from_bytes(secrets.token_bytes(4), 'big', signed=True))}"
         arguments = json.dumps([collab_info.get("summary_id", ""), "false"])
         data = f"managerMethod=checkAffairAndLock4NewColJson&arguments={urllib.parse.quote(arguments)}"
 
         response = self._request(
-            "POST", url, cookie, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"}
+            "POST",
+            url,
+            cookie,
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         return response
 
     def _save_or_update(self, save_entity: Dict, cookie: str) -> Dict:
-        """保存或更新表单数据"""
+        """保存或更新表单数据（与 Java saveOrUpdate 一致）"""
         template_id = save_entity["content"].get("moduleTemplateId", "")
-        right_id = A8_RIGHT_ID
-        module_template_id = save_entity["content"].get("moduleTemplateId", "")
 
+        # 与 Java line 351-352 一致：referer 中使用配置的 right_id
         referer = (
             f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html"
-            f"?_r=v&type=create&rightId={right_id}&moduleId={module_template_id}"
+            f"?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}"
             f"&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1"
         )
 
@@ -753,22 +910,39 @@ class A8Client:
         result = response.json()
         data = result.get("data", {}).get("data", {})
         success = result.get("data", {}).get("success", 0)
+        code = result.get("data", {}).get("code", "")
 
         if success != 1:
-            code = result.get("data", {}).get("code", "")
             message = result.get("data", {}).get("message", "保存失败")
 
-            # 3003 为需要确认的校验规则
+            # 3003 为需要进一步确认的规则校验警告（与 Java line 369-404 一致）
             if code == "3003":
-                validate_result = data.get("validateResult", {})
-                warn_msgs = validate_result.get("warnMsg", [])
-                fail_msgs = validate_result.get("failMsg", [])
-                err_text = "\n".join(
-                    [m.get("tips", "") for m in warn_msgs + fail_msgs]
-                )
-                raise Exception(f"需要确认: {err_text}")
+                err_msg = ""
+                try:
+                    validate_result = json.loads(data.get("validateResult", "{}"))
+                    msgs_list = []
+                    warn_msg = validate_result.get("warnMsg", [])
+                    if warn_msg:
+                        msgs_list.append(warn_msg)
+                    fail_msg = validate_result.get("failMsg", [])
+                    if fail_msg:
+                        msgs_list.append(fail_msg)
+                    index = 1
+                    for msg_arr in msgs_list:
+                        for msg in msg_arr:
+                            tips = msg.get("tips", "")
+                            err_msg += f"{index}、{tips}\n"
+                            index += 1
+                except Exception:
+                    err_msg = message
 
-            raise Exception(f"保存表单数据失败: {message}")
+                raise Exception(
+                    f"保存表单数据失败: 保存请求ID[{save_entity['content'].get('requestId', '')}], 原因：{err_msg}"
+                )
+
+            raise Exception(
+                f"保存表单数据失败: 保存请求ID[{save_entity['content'].get('requestId', '')}], 原因：{message}"
+            )
 
         return data.get("content", {})
 
@@ -779,7 +953,7 @@ class A8Client:
         save_result: Dict,
         cookie: str,
     ):
-        """提交表单数据"""
+        """提交表单数据（与 Java submitFormData 一致）"""
         workflow_def = collab_info.get("workflow_definition", {}).copy()
         col_main_data = collab_info.get("colMainData", {}).copy()
         comment_deal = collab_info.get("comment_deal", {}).copy()
@@ -787,7 +961,7 @@ class A8Client:
         content = save_entity["content"]
         summary_id = collab_info.get("summary_id", "")
 
-        # 补充提交数据
+        # 替换关键数据（与 Java line 264-274 一致）
         comment_deal["moduleId"] = summary_id
         comment_deal["content_coll"] = ""
 
@@ -797,29 +971,68 @@ class A8Client:
         col_main_data["contentTemplateId"] = content.get("contentTemplateId", "")
         col_main_data["contentRightId"] = content.get("rightId", "")
         col_main_data["contentZWID"] = save_result.get("id", "")
+
+        # 与 Java line 273 一致：设置 deadLineDateTime 为下周周一
+        from datetime import timedelta
+
+        now = datetime.now()
+        days_until_monday = (7 - now.weekday()) % 7
+        if days_until_monday == 0:
+            days_until_monday = 7
+        next_monday = now.date() + timedelta(days=days_until_monday)
+        col_main_data["deadLineDateTime"] = next_monday.strftime("%Y-%m-%d 00:00")
+
         col_main_data["bodyType"] = collab_info.get("bodyType", "")
 
-        # 流程默认值
+        # 流程默认值（与 Java line 277-308 一致）
         col_main_data["processTermType"] = "0"
         col_main_data["processTermType_select"] = "0"
         col_main_data["processTermType_text"] = "自动终止"
+        col_main_data["processTermTypeCheck"] = None
+
         col_main_data["importantLevel"] = "1"
         col_main_data["importantLevel_select"] = "1"
         col_main_data["importantLevel_text"] = "普通"
+
         col_main_data["deadlineTemplate"] = "2880"
         col_main_data["deadlineTemplate_select"] = "2880"
         col_main_data["deadlineTemplate_text"] = "2天"
+
         col_main_data["colPigeonhole"] = "1"
         col_main_data["colPigeonhole_select"] = "1"
         col_main_data["colPigeonhole_text"] = "无"
+
         col_main_data["advanceRemind"] = "0"
         col_main_data["advanceRemind_select"] = "0"
         col_main_data["advanceRemind_text"] = "无"
+
         col_main_data["remindInterval"] = "2880"
 
-        # 提交流式
+        col_main_data["mergeIgnoreCommentRequired"] = None
+        col_main_data["mergeContentLast"] = None
+        col_main_data["mergeAttitudeLast"] = None
+        col_main_data["mergeAttitudeDefault"] = None
+        col_main_data["canStartMerge"] = None
+        col_main_data["canEdit"] = None
+        col_main_data["canAnyDealMerge"] = None
+        col_main_data["radiopart"] = None
+        col_main_data["canTrackWorkFlow"] = "0"
+
+        # 草稿判断（与 Java line 313 一致：saveType="5" AND optType="saveAs"）
         save_type = content.get("SaveType", "1")
-        method = "send" if save_type != "5" else "saveDraft"
+        opt_type = content.get("OptType", "")
+        save_as_draft = save_type == "5" and opt_type == "saveAs"
+
+        method = "send"
+        if save_as_draft:
+            method = "saveDraft"
+            col_main_data["saveAsFlag"] = "saveAsDraft"
+
+        # 流程信息补充（与 Java line 320-324 一致）
+        if save_as_draft:
+            workflow_def["toReGo"] = ""
+            workflow_def["workflow_last_input"] = ""
+            workflow_def["workflow_node_condition_input"] = ""
 
         map_data = {
             "workflow_definition": workflow_def,
@@ -829,14 +1042,9 @@ class A8Client:
             "comment_deal": comment_deal,
         }
 
-        if save_type == "5":
-            workflow_def["toReGo"] = ""
-            workflow_def["workflow_last_input"] = ""
-            map_data["colMainData"]["saveAsFlag"] = "saveAsDraft"
-
-        form_data = (
-            "CSRFTOKEN=&_json_params="
-            + urllib.parse.quote(json.dumps(map_data, ensure_ascii=False))
+        # 与 Java line 327 一致
+        form_data = "CSRFTOKEN=&_json_params=" + urllib.parse.quote(
+            json.dumps(map_data, ensure_ascii=False)
         )
 
         cur_template_id = col_main_data.get("curTemId", "")
@@ -850,36 +1058,36 @@ class A8Client:
             "POST", url, cookie, data=form_data, headers={"Referer": referer}
         )
 
-        # 检查错误
+        # 与 Java line 333-338 一致：body text 非空即报错
         soup = BeautifulSoup(response.text, "html.parser")
         body = soup.select_one("body")
-        if body and body.text().strip():
-            error_text = body.text().strip()
-            if "error" in error_text.lower() or "失败" in error_text:
-                raise Exception(f"表单提交失败: {error_text}")
+        if body is not None and body.get_text(strip=True):
+            error_text = body.get_text(strip=True)
+            raise Exception(f"表单提交失败，原因：{error_text}")
 
     def _add_formson_row(
         self,
         collab_info: Dict,
-        template_id: str,
-        current_view: Dict,
-        last_row: Optional[Dict],
+        save_entity: Dict,
+        views: Dict,
         cookie: str,
     ) -> str:
-        """新增子表行"""
+        """新增子表行（与 Java addFormsonRow 一致）"""
         url = f"{self.a8_url}/seeyon/rest/cap4/form/addOrDelDataSubBean"
 
-        form_app_id = collab_info.get("formAppId", "")
-        content_data_id = ""
+        form_app_id = collab_info.get("form_app_id", "")
+        content_data_id = save_entity["content"].get("contentDataId", "")
+        formson_items = save_entity.get("formson_0472", [])
 
         map_data = {
             "formId": form_app_id,
             "formMasterId": content_data_id,
-            "preRecordId": last_row.get("id", "") if last_row else "",
-            "rightId": current_view.get("rightId", ""),
+            "preRecordId": formson_items[-1]["id"] if formson_items else "",
+            "rightId": views.get("rightId", ""),
             "recordIds": [""],
             "tableName": "formson_0472",
             "type": "add",
+            "mergeData": save_entity,
         }
 
         response = self._request("POST", url, cookie, json=map_data)
@@ -887,30 +1095,62 @@ class A8Client:
         success = result.get("data", {}).get("success", 0)
 
         if success != 1:
-            raise Exception(f"新增行失败: {result}")
+            raise Exception(f"添加行失败：{response.text}")
 
         table_data = result.get("data", {}).get("data", {}).get("tableData", {})
         add_items = table_data.get("formson_0472", {}).get("add", [])
         if add_items:
             return add_items[0].get("recordId", "")
 
-        raise Exception("新增行失败：未获取到新行 ID")
+        raise Exception("添加行失败：未获取到新行 ID")
+
+    def _delete_formson_row(
+        self,
+        collab_info: Dict,
+        save_entity: Dict,
+        views: Dict,
+        delete_record_id: str,
+        cookie: str,
+    ):
+        """删除子表行（与 Java deleteFormsonRow 一致）"""
+        url = f"{self.a8_url}/seeyon/rest/cap4/form/addOrDelDataSubBean"
+
+        form_app_id = collab_info.get("form_app_id", "")
+        content_data_id = save_entity["content"].get("contentDataId", "")
+
+        map_data = {
+            "formId": form_app_id,
+            "formMasterId": content_data_id,
+            "preRecordId": delete_record_id,
+            "rightId": views.get("rightId", ""),
+            "recordIds": [delete_record_id],
+            "tableName": "formson_0472",
+            "type": "delete",
+            "mergeData": save_entity,
+        }
+
+        response = self._request("POST", url, cookie, json=map_data)
+        result = response.json()
+        success = result.get("data", {}).get("success", 0)
+
+        if success != 1:
+            raise Exception(f"删除行失败：{response.text}")
 
     def _bind_job_relation_data(
         self,
-        collab_info: Dict,
-        template_id: str,
-        current_view: Dict,
+        save_entity: Dict,
+        views: Dict,
         row_data_id: str,
         job_relation_ship_id: str,
         cookie: str,
     ):
-        """绑定任务关系数据"""
-        content_data_id = ""
+        """绑定任务关系数据（与 Java bindJobRelationDataForNewRow 一致）"""
+        content_data_id = save_entity["content"].get("contentDataId", "")
+        content_template_id = save_entity["content"].get("contentTemplateId", "")
 
-        # 获取关联数据
+        # 获取关联数据（与 Java line 566-589 一致：POST + JSON body）
         get_url = f"{self.a8_url}/seeyon/rest/cap4/form/getFormRelationDatas"
-        get_params = {
+        get_data = {
             "conditions": [],
             "fromDataId": content_data_id,
             "fromRecordId": row_data_id,
@@ -920,40 +1160,41 @@ class A8Client:
             "page": 1,
             "relationShipId": job_relation_ship_id,
             "selectedMasterDataId": "",
-            "templateId": template_id,
+            "templateId": content_template_id,
+            "mergeData": save_entity,
         }
 
-        response = self._request("GET", get_url, cookie, params=get_params)
+        response = self._request("POST", get_url, cookie, json=get_data)
         result = response.json()
-        code = result.get("data", {}).get("code", "")
+        result_code = result.get("data", {}).get("code", "")
 
-        if code != "2000":
-            logger
-            if code != "2000":
-                logger.warning(f"获取关联数据失败: {result}")
-                return
+        if result_code != "2000":
+            raise Exception(f"获取关联数据失败：{response.text}")
 
-            relation_datas = result.get("data", {}).get("data", [])
-            if not relation_datas:
-                raise Exception("工时条目关联数据详情未找到，请检查任务关联配置")
+        relation_datas = result.get("data", {}).get("data", [])
+        if not relation_datas:
+            raise Exception(
+                "工时条目关联数据详情未找到，请检查个人参与/负责任务是否正常，如无法选择任务请联系A8系统管理员处理后重试！"
+            )
 
-            # 执行绑定
-            bind_url = f"{self.a8_url}/seeyon/rest/cap4/form/dealSelectedRelationData"
-            bind_data = {
-                "fromDataId": content_data_id,
-                "fromRecordId": row_data_id,
-                "formRightId": current_view.get("rightId", ""),
-                "relationShipId": job_relation_ship_id,
-                "selectDatas": relation_datas,
-                "selectRecordIds": {"formson_0472": row_data_id},
-            }
+        # 执行绑定（与 Java line 592-609 一致）
+        bind_url = f"{self.a8_url}/seeyon/rest/cap4/form/dealSelectedRelationData"
+        bind_data = {
+            "fromDataId": content_data_id,
+            "fromRecordId": row_data_id,
+            "formRightId": views.get("rightId", ""),
+            "mergeData": save_entity,
+            "relationShipId": job_relation_ship_id,
+            "selectDatas": relation_datas,
+            "selectRecordIds": {"formson_0472": row_data_id},
+        }
 
-            bind_response = self._request("POST", bind_url, cookie, json=bind_data)
-            bind_result = bind_response.json()
-            bind_success = bind_result.get("data", {}).get("success", 0)
+        bind_response = self._request("POST", bind_url, cookie, json=bind_data)
+        bind_result = bind_response.json()
+        bind_success = bind_result.get("data", {}).get("success", 0)
 
-            if bind_success != 1:
-                raise Exception(f"绑定数据失败: {bind_result}")
+        if bind_success != 1:
+            raise Exception(f"绑定数据失败：{bind_response.text}")
 
 
 # ============== A8 配置读写工具 ==============

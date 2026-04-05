@@ -28,10 +28,11 @@ router = APIRouter()
 
 
 class A8ConfigRequest(BaseModel):
-    url: str = "http://120.35.0.67:28101"
+    url: str = "http://pp.bosssoft.com.cn:28101"
     username: str
     password: str
-    template_id: str = "6207023474915167786"
+    template_id: str = "17753127188530"
+    right_id: str = "-1900397636481823472"
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
 
@@ -51,10 +52,14 @@ class A8SubmitRequest(BaseModel):
 
 class A8PreviewRequest(BaseModel):
     report_ids: List[int]
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
 
 
 class A8AutoFillRequest(BaseModel):
     report_ids: List[int]  # 要补全的报告 ID 列表
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
 
 
 class A8WorkHourItem(BaseModel):
@@ -93,7 +98,7 @@ async def save_a8_config_api(config: A8ConfigRequest):
 async def test_a8_connection(request: A8TestRequest):
     """测试 A8 连接"""
     try:
-        client = A8Client(a8_url="http://120.35.0.67:28101")
+        client = A8Client(a8_url="http://pp.bosssoft.com.cn:28101")
         cookie = client.test_connection(request.username, request.password)
         return {"success": True, "message": "连接成功"}
     except Exception as e:
@@ -133,8 +138,25 @@ async def preview_a8_submit(request: A8PreviewRequest):
     # 聚合
     merged = _merge_report_detail(report_details)
 
-    # 检测缺失工作日
-    missing_dates = _detect_missing_workdays_in_reports(report_details)
+    # 检测缺失工作日（使用传入的时间范围或从报告推断）
+    start_date = request.start_date
+    end_date = request.end_date
+    if not start_date or not end_date:
+        # 从已有数据推断
+        dates = [
+            d.get("activity_date", "") for d in report_details if d.get("activity_date")
+        ]
+        if dates:
+            dates.sort()
+            start_date = dates[0]
+            end_date = dates[-1]
+
+    missing_dates = []
+    if start_date and end_date:
+        existing_dates = [
+            d.get("activity_date", "") for d in report_details if d.get("activity_date")
+        ]
+        missing_dates = detect_missing_workdays(start_date, end_date, existing_dates)
 
     return {
         "success": True,
@@ -162,7 +184,27 @@ async def auto_fill_missing(request: A8AutoFillRequest):
         raise HTTPException(status_code=400, detail="未找到指定的报告")
 
     # 检测缺失工作日
-    missing_dates = _detect_missing_workdays_in_reports(report_details)
+    start_date = request.start_date
+    end_date = request.end_date
+
+    if not start_date or not end_date:
+        # 从已有数据推断
+        dates = [
+            d.get("activity_date", "") for d in report_details if d.get("activity_date")
+        ]
+        if dates:
+            dates.sort()
+            start_date = dates[0]
+            end_date = dates[-1]
+
+    existing_dates = []
+    if start_date and end_date:
+        existing_dates = [
+            d.get("activity_date", "") for d in report_details if d.get("activity_date")
+        ]
+        missing_dates = detect_missing_workdays(start_date, end_date, existing_dates)
+    else:
+        missing_dates = []
 
     if not missing_dates:
         return {"success": True, "data": [], "message": "没有缺失工作日"}
@@ -180,7 +222,7 @@ async def auto_fill_missing(request: A8AutoFillRequest):
     ]
 
     # 构建报告内容摘要
-    report_contents = _build_report_contents(request.report_ids)
+    report_contents = await _build_report_contents(request.report_ids)
 
     # 获取 LLM 配置
     llm_config = await _get_llm_config()
@@ -203,15 +245,122 @@ async def auto_fill_missing(request: A8AutoFillRequest):
         return {"success": False, "message": str(e), "data": []}
 
 
+@router.post("/regenerate-item")
+async def regenerate_single_item(request: dict):
+    """
+    重新生成单个工时条目
+    根据用户提示词重新生成描述
+    """
+    from langchain_openai import ChatOpenAI
+    from langchain_core.messages import HumanMessage
+
+    report_ids = request.get("report_ids", [])
+    item = request.get("item", {})
+    prompt = request.get("prompt", "")
+
+    if not item or not item.get("activity_date"):
+        raise HTTPException(status_code=400, detail="条目信息不完整")
+
+    # 获取报告内容
+    report_contents = await _build_report_contents(report_ids)
+    report_text = ""
+    for r in report_contents:
+        content = r.get("content", "")[:1000]
+        report_text += (
+            f"【{r.get('type', '报告')}】({r.get('date_range', '')})\n{content}\n"
+        )
+
+    # 构建重新生成的 prompt
+    regenerate_prompt_text = f"""你是工时助手，需要重新生成一个工时条目的描述。
+
+## 当前条目信息
+- 日期：{item.get("activity_date")}
+- 任务类型：{item.get("job_type", "开发")}
+- 工时：{item.get("cost_hours", 8)}h
+- 当前描述：{item.get("description", "")}
+
+## 用户调整要求
+{prompt if prompt else "请根据报告内容，重新生成一个更合适的工作描述"}
+
+## 报告内容参考
+{report_text}
+
+## 要求
+1. 描述必须基于报告内容，不要编造任务号或项目名
+2. 使用日常工作语言描述，避免过于正式的表达
+3. 工时默认 8 小时
+4. 只输出 JSON，格式如下：
+```json
+{{"activity_date": "{item.get("activity_date")}", "job_type": "{item.get("job_type", "开发")}", "cost_hours": {item.get("cost_hours", 8)}, "description": "新的工作描述"}}
+```
+"""
+
+    llm_config = await _get_llm_config()
+
+    try:
+        llm = ChatOpenAI(
+            api_key=llm_config.get("api_key"),
+            base_url=llm_config.get("base_url"),
+            model=llm_config.get("model_name", "gpt-4"),
+            temperature=0.7,
+            max_tokens=500,
+        )
+
+        response = await llm.ainvoke(regenerate_prompt_text)
+        response_text = response.content.strip()
+
+        # 解析 JSON
+        import re
+        import json
+
+        json_match = re.search(r"\{.*\}", response_text, re.DOTALL)
+        if json_match:
+            result = json.loads(json_match.group())
+            return {
+                "success": True,
+                "data": {
+                    "activity_date": result.get(
+                        "activity_date", item.get("activity_date")
+                    ),
+                    "job_type": result.get("job_type", item.get("job_type")),
+                    "cost_hours": result.get("cost_hours", item.get("cost_hours")),
+                    "description": result.get("description", item.get("description")),
+                },
+            }
+        else:
+            # 如果解析失败，直接使用响应作为描述
+            return {
+                "success": True,
+                "data": {
+                    "activity_date": item.get("activity_date"),
+                    "job_type": item.get("job_type"),
+                    "cost_hours": item.get("cost_hours"),
+                    "description": response_text[:200],
+                },
+            }
+    except Exception as e:
+        return {"success": False, "message": str(e), "data": item}
+
+
 # ============== 提交 API ==============
 
 
 @router.post("/submit")
 async def submit_a8_report(request: A8SubmitRequest):
     """提交工时报告到 A8"""
+    # 参数验证
+    if not request.report_ids:
+        raise HTTPException(status_code=400, detail="report_ids 不能为空")
+
+    if not request.summary:
+        raise HTTPException(status_code=400, detail="summary 不能为空")
+
     config = await load_a8_config()
     if not config or not config.username:
         raise HTTPException(status_code=400, detail="请先配置 A8 用户名和密码")
+
+    if not config.template_id:
+        raise HTTPException(status_code=400, detail="请先配置 A8 模板 ID")
 
     # 获取报告数据
     report_details = await _get_report_details(request.report_ids)
@@ -222,9 +371,13 @@ async def submit_a8_report(request: A8SubmitRequest):
     # 构建提交数据
     submit_details = _transform_for_a8_submit(report_details, request.category_map)
 
+    if not submit_details:
+        raise HTTPException(status_code=400, detail="没有可提交的工时条目")
+
     try:
         client = A8Client(
             a8_url=config.url,
+            right_id=config.right_id,
             auto_ignore_push_warning=config.auto_ignore_push_warning,
         )
 
@@ -245,7 +398,14 @@ async def submit_a8_report(request: A8SubmitRequest):
         return result
 
     except Exception as e:
+        import traceback
+
         error_msg = str(e)
+        error_trace = traceback.format_exc()
+        # 记录完整错误日志
+        import logging
+
+        logging.error(f"A8提交失败: {error_msg}\n{error_trace}")
         # 检查是否是校验警告
         if "需要确认" in error_msg or "3003" in error_msg:
             return {
@@ -253,7 +413,10 @@ async def submit_a8_report(request: A8SubmitRequest):
                 "need_confirm": True,
                 "message": error_msg,
             }
-        return {"success": False, "message": error_msg}
+        # 返回详细错误信息用于调试
+        return {"success": False, "message": error_msg, "detail": error_trace}
+        # 返回详细错误信息用于调试
+        return {"success": False, "message": error_msg, "detail": error_trace}
 
 
 @router.post("/save-draft")
@@ -293,7 +456,7 @@ async def _get_report_details(report_ids: List[int]) -> List[Dict]:
     async for db in get_db():
         placeholders = ",".join(["?" for _ in report_ids])
         cursor = await db.execute(
-            f"SELECT detail FROM reports WHERE id IN ({placeholders})",
+            f"SELECT id, type, start_date, end_date, content, detail FROM reports WHERE id IN ({placeholders})",
             report_ids,
         )
         rows = await cursor.fetchall()
@@ -301,8 +464,29 @@ async def _get_report_details(report_ids: List[int]) -> List[Dict]:
         details = []
         for row in rows:
             try:
-                detail = json.loads(row["detail"] or "[]")
-                details.extend(detail)
+                detail = json.loads(row["detail"] or "{}")
+                # detail 可能是 dict（报告生成上下文）而不是工时条目列表
+                # 检查是否是工时条目列表
+                if isinstance(detail, list):
+                    details.extend(detail)
+                elif isinstance(detail, dict):
+                    # 检查是否有 work_items 子字段
+                    if "work_items" in detail and isinstance(
+                        detail["work_items"], list
+                    ):
+                        details.extend(detail["work_items"])
+                    # 否则将整条报告作为一项处理
+                    else:
+                        details.append(
+                            {
+                                "activity_date": row["start_date"] or "",
+                                "work_category": row["type"] or "其他",
+                                "problem_category": "",
+                                "cost_time": 8.0,
+                                "work_content": row["content"] or "",
+                                "report_id": row["id"],
+                            }
+                        )
             except Exception:
                 pass
 
@@ -316,9 +500,13 @@ def _merge_report_detail(report_details: List[Dict]) -> List[Dict]:
     merged: Dict[str, Dict] = {}
 
     for item in report_details:
-        date_key = item.get("activity_date", "")
-        work_cat = item.get("work_category", "")
-        problem_cat = item.get("problem_category", "")
+        if not isinstance(item, dict):
+            continue
+        date_key = item.get("activity_date", "") or ""
+        if not date_key:
+            continue
+        work_cat = item.get("work_category", "") or ""
+        problem_cat = item.get("problem_category", "") or ""
 
         # 默认任务类型
         job_type = work_cat or "开发"
@@ -360,7 +548,9 @@ def _detect_missing_workdays_in_reports(report_details: List[Dict]) -> List[str]
     if not report_details:
         return []
 
-    dates = [d.get("activity_date", "") for d in report_details if d.get("activity_date")]
+    dates = [
+        d.get("activity_date", "") for d in report_details if d.get("activity_date")
+    ]
     if not dates:
         return []
 
@@ -386,11 +576,13 @@ async def _build_report_contents(report_ids: List[int]) -> List[Dict]:
 
         contents = []
         for row in rows:
-            contents.append({
-                "type": row["type"] or "报告",
-                "date_range": f"{row['start_date']} ~ {row['end_date']}",
-                "content": row["content"] or "",
-            })
+            contents.append(
+                {
+                    "type": row["type"] or "报告",
+                    "date_range": f"{row['start_date']} ~ {row['end_date']}",
+                    "content": row["content"] or "",
+                }
+            )
 
         return contents
 
@@ -418,7 +610,7 @@ async def load_model_config() -> Optional[Dict]:
     """从 settings 表加载模型配置"""
     async for db in get_db():
         cursor = await db.execute(
-            'SELECT value FROM settings WHERE key = ?', ("model_config",)
+            "SELECT value FROM settings WHERE key = ?", ("model_config",)
         )
         row = await cursor.fetchone()
         if row:
@@ -436,17 +628,19 @@ def _transform_for_a8_submit(
         problem_cat = item.get("problem_category", "")
         map_key = f"{work_cat}-{problem_cat}"
 
-        result.append({
-            "activity_date": item.get("activity_date", ""),
-            "work_category": work_cat,
-            "problem_category": problem_cat,
-            "job_type": category_map.get(map_key, "开发"),
-            "cost_time": item.get("cost_time", 0),
-            "work_content": item.get("work_content", ""),
-            "remark": item.get("remark", ""),
-            "jira_job_code": item.get("jira_job_code", ""),
-            "result": item.get("result", ""),
-        })
+        result.append(
+            {
+                "activity_date": item.get("activity_date", ""),
+                "work_category": work_cat,
+                "problem_category": problem_cat,
+                "job_type": category_map.get(map_key, "开发"),
+                "cost_time": item.get("cost_time", 0),
+                "work_content": item.get("work_content", ""),
+                "remark": item.get("remark", ""),
+                "jira_job_code": item.get("jira_job_code", ""),
+                "result": item.get("result", ""),
+            }
+        )
 
     return result
 
