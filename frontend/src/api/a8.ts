@@ -51,7 +51,11 @@ export const a8Api = {
   },
 
   // 预览聚合
-  previewSubmit(data: { report_ids: number[] }) {
+  previewSubmit(data: { 
+    report_ids: number[]
+    start_date?: string
+    end_date?: string
+  }) {
     return api.post<{
       success: boolean
       data: {
@@ -63,7 +67,11 @@ export const a8Api = {
   },
 
   // AI 自动补全
-  autoFill(data: { report_ids: number[] }) {
+  autoFill(data: { 
+    report_ids: number[]
+    start_date?: string
+    end_date?: string
+  }) {
     return api.post<{
       success: boolean
       data: A8WorkHourItem[]
@@ -98,5 +106,20 @@ export const a8Api = {
   // 批量审批
   batchApprove() {
     return api.post<{ success: boolean; message: string }>("/a8/batch-approve")
+  },
+
+  // 重新生成单个条目
+  regenerateItem(data: {
+    report_ids: number[]
+    start_date?: string
+    end_date?: string
+    item: A8WorkHourItem
+    prompt?: string
+  }) {
+    return api.post<{
+      success: boolean
+      data: A8WorkHourItem
+      message?: string
+    }>("/a8/regenerate-item", data)
   },
 }

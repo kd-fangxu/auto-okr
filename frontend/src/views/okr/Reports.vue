@@ -93,26 +93,22 @@
                 :title="report.project_name"
               >
                 <div class="report-item-header">
-                  <el-checkbox
-                    :model-value="selectedForA8.includes(report.id)"
-                    @click.stop
-                    @change="(val: boolean) => toggleA8Selection(report, val)"
-                    :disabled="report.a8_submitted"
-                    style="margin-right: 6px; flex-shrink: 0"
-                  />
-                  <el-tag
-                    v-if="report.a8_submitted"
-                    type="success"
-                    size="small"
-                    style="margin-right: 4px"
-                    >已提交</el-tag
-                  >
-                  <el-tag
-                    v-else
-                    size="small"
-                    :type="reportStore.getTypeTag(report.type)"
-                    >{{ reportStore.getTypeName(report.type) }}</el-tag
-                  >
+                  <div class="header-left">
+                    <el-checkbox
+                      :model-value="selectedForA8.includes(report.id)"
+                      @click.stop
+                      @change="(val: boolean) => toggleA8Selection(report, val)"
+                      :disabled="report.a8_submitted"
+                      style="margin-right: 6px; flex-shrink: 0"
+                    />
+                    <el-tag
+                      v-if="report.a8_submitted"
+                      type="success"
+                      size="small"
+                      style="margin-right: 4px"
+                      >已提交</el-tag
+                    >
+                  </div>
                   <el-popconfirm
                     title="确定要删除吗？"
                     @confirm="deleteReport(report)"
@@ -130,8 +126,19 @@
                   </el-popconfirm>
                 </div>
                 <div class="report-item-title">{{ report.project_name }}</div>
-                <div class="report-item-date">
-                  {{ formatDate(report.created_at) }}
+                <div class="report-item-time" v-if="report.start_date && report.end_date">
+                  {{ report.start_date }} ~ {{ report.end_date }}
+                </div>
+                <div class="report-item-footer">
+                  <span class="report-item-date">
+                    {{ formatDate(report.created_at) }}
+                  </span>
+                  <el-tag
+                    size="small"
+                    type="info"
+                    class="report-type-tag"
+                    >{{ reportStore.getTypeName(report.type) }}</el-tag
+                  >
                 </div>
               </div>
             </div>
@@ -600,7 +607,7 @@ defineOptions({
 
 import Vditor from "vditor";
 import "vditor/dist/index.css";
-import A8SubmitDialog from "./okr/A8SubmitDialog.vue";
+import A8SubmitDialog from "./A8SubmitDialog.vue";
 
 const reportStore = useReportStore();
 const projectStore = useProjectStore();
@@ -641,6 +648,7 @@ const getA8SelectedReports = computed(() => {
     .map((r) => ({
       id: r.id,
       type: reportStore.getTypeName(r.type),
+      projectName: r.project_name || "",
       dateRange: `${r.start_date || ""} ~ ${r.end_date || ""}`,
       totalHours: r.total_hours || 0,
       startDate: r.start_date,
@@ -1097,6 +1105,64 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Vditor 大纲区域背景统一 */
+:deep(.vditor-outline) {
+  background: var(--bg-card) !important;
+}
+
+:deep(.vditor-outline__content) {
+  background: var(--bg-card) !important;
+}
+
+/* 大纲文字提高对比度 */
+:deep(.vditor-outline) {
+  color: #e0e0e0 !important;
+}
+
+:deep(.vditor-outline__title) {
+  color: #ffffff !important;
+  font-weight: 600;
+}
+
+:deep(.vditor-outline__item) {
+  color: #c8c8c8 !important;
+}
+
+:deep(.vditor-outline__item:hover) {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+:deep(.vditor-outline__item--current) {
+  color: #409eff !important;
+  background: rgba(64, 158, 255, 0.15) !important;
+}
+
+/* 统一工具栏按钮样式 */
+.toolbar-right .el-button {
+  border-radius: 8px;
+  font-weight: 500;
+  transition: all 0.2s ease;
+}
+
+.toolbar-right .el-button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+/* "调用详情"按钮样式调整 */
+.toolbar-right .el-button:nth-last-child(1) {
+  background: var(--bg-secondary);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.toolbar-right .el-button:nth-last-child(1):hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
 .reports-container {
   display: flex;
   height: calc(100vh - 32px);
@@ -1104,6 +1170,34 @@ onUnmounted(() => {
   background: var(--bg-main);
   position: relative;
   overflow: hidden;
+}
+
+/* 统一左侧面板按钮圆角 */
+.panel-toolbar .el-button {
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+.panel-toolbar .el-button:hover {
+  transform: translateY(-1px);
+}
+
+/* 统一 icon-btn 样式 */
+.icon-btn {
+  padding: 0 10px;
+  flex: 1;
+  justify-content: center;
+  border-radius: 8px;
+}
+
+.icon-btn span {
+  margin-left: 4px;
+}
+
+/* 新建报告按钮统一样式 */
+.generate-btn {
+  width: 100%;
+  border-radius: 8px;
 }
 
 /* 左侧面板 */
@@ -1175,72 +1269,117 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.icon-btn {
-  padding: 0 8px;
-  flex: 1;
-  justify-content: center;
-}
-
-.icon-btn span {
-  margin-left: 4px;
-}
-
-.generate-btn {
-  width: 100%;
-}
-
 /* 报告列表 */
 .report-group {
   margin-bottom: 16px;
 }
 
 .group-title {
-  padding: 8px 16px;
+  padding: 10px 16px;
   font-size: 12px;
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.5);
   background: var(--bg-main);
   position: sticky;
   top: 0;
   z-index: 1;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
 }
 
 .report-item {
-  padding: 12px 16px;
+  margin: 10px 14px;
+  padding: 16px 18px;
   cursor: pointer;
-  border-bottom: 1px solid var(--border-color);
-  transition: all 0.2s;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
 .report-item:hover {
-  background: var(--bg-hover);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  transform: translateY(-2px);
 }
 
 .report-item.active {
-  background: var(--bg-active);
-  border-left: 3px solid var(--accent-primary);
-  padding-left: 13px;
+  background: rgba(64, 158, 255, 0.1);
+  border: 1px solid rgba(64, 158, 255, 0.5);
+  box-shadow: 0 4px 20px rgba(64, 158, 255, 0.25), 0 0 0 1px rgba(64, 158, 255, 0.1);
+  transform: translateY(-2px);
 }
 
 .report-item-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
+  margin-bottom: 14px;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+}
+
+:deep(.el-checkbox__inner) {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+:deep(.el-checkbox__inner:hover) {
+  border-color: #409eff;
+}
+
+:deep(.el-checkbox.is-checked .el-checkbox__inner) {
+  background-color: #409eff;
+  border-color: #409eff;
 }
 
 .report-item-title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-  margin-bottom: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffffff;
+  margin-bottom: 8px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  letter-spacing: 0.3px;
+  line-height: 1.4;
+}
+
+.report-item-time {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.75);
+  margin-bottom: 12px;
+  font-weight: 500;
+  letter-spacing: 0.3px;
+}
+
+.report-item-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .report-item-date {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+  font-weight: 500;
+}
+
+.report-type-tag {
+  flex-shrink: 0;
+  background: rgba(64, 158, 255, 0.15);
+  border: 1px solid rgba(64, 158, 255, 0.3);
+  color: #7cb9ff;
+  font-weight: 600;
   font-size: 12px;
-  color: var(--text-muted);
 }
 
 .delete-btn {
@@ -1249,12 +1388,12 @@ onUnmounted(() => {
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.4);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
+  border-radius: 6px;
   opacity: 0;
   transition: all 0.2s;
 }
@@ -1264,15 +1403,28 @@ onUnmounted(() => {
 }
 
 .delete-btn:hover {
-  color: var(--accent-danger);
-  background: rgba(207, 34, 46, 0.1);
+  color: #ff4d4f;
+  background: rgba(255, 77, 79, 0.15);
 }
 
 /* 调整 el-tag 样式使其更紧凑 */
 :deep(.el-tag--small) {
-  padding: 0 6px;
-  height: 20px;
-  line-height: 18px;
+  padding: 0 8px;
+  height: 22px;
+  line-height: 20px;
+  border-radius: 4px;
+}
+
+:deep(.el-tag--info) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: rgba(255, 255, 255, 0.75);
+}
+
+:deep(.el-tag--success) {
+  background: rgba(103, 194, 58, 0.15);
+  border-color: rgba(103, 194, 58, 0.3);
+  color: #67c23a;
 }
 
 /* 拖拽条 */
@@ -1317,7 +1469,8 @@ onUnmounted(() => {
 
 .report-info {
   font-size: 13px;
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.65);
+  font-weight: 500;
 }
 
 .content-body {
@@ -1349,15 +1502,17 @@ onUnmounted(() => {
 
 .detail-item {
   display: flex;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
   font-size: 13px;
   align-items: center;
+  color: #e0e0e0;
 }
 
 .detail-item .label {
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.55);
   width: 80px;
   flex-shrink: 0;
+  font-weight: 500;
 }
 
 .project-group {
@@ -1378,18 +1533,20 @@ onUnmounted(() => {
 }
 
 .project-name {
-  font-weight: 500;
-  color: var(--text-primary);
+  font-weight: 600;
+  color: #ffffff;
+  font-size: 14px;
 }
 
 .project-path {
-  font-size: 11px;
-  color: var(--text-muted);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
   margin-bottom: 12px;
-  padding: 4px 8px;
-  background: var(--bg-main);
-  border-radius: 4px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 6px;
   word-break: break-all;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .commits-list {
@@ -1406,40 +1563,44 @@ onUnmounted(() => {
 }
 
 .commit-date {
-  color: var(--text-muted);
-  font-size: 11px;
-  margin-bottom: 4px;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+  margin-bottom: 6px;
+  font-weight: 500;
 }
 
 .commit-message {
-  color: var(--text-primary);
-  line-height: 1.4;
-  margin-bottom: 4px;
+  color: #e8e8e8;
+  line-height: 1.5;
+  margin-bottom: 6px;
+  font-size: 13px;
 }
 
 .commit-hash {
-  color: var(--accent-primary);
+  color: #7cb9ff;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .no-commits {
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.5);
   text-align: center;
   padding: 12px;
 }
 
 .code-block {
   background: #1e1e1e;
-  color: #d4d4d4;
-  padding: 12px;
-  border-radius: 6px;
+  color: #e8e8e8;
+  padding: 14px;
+  border-radius: 8px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
   margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .prompt-section {
@@ -1448,9 +1609,10 @@ onUnmounted(() => {
 
 .prompt-label {
   font-size: 12px;
-  font-weight: 500;
-  margin-bottom: 8px;
-  color: var(--text-muted);
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: rgba(255, 255, 255, 0.6);
+  letter-spacing: 0.3px;
 }
 
 .logs-list {
@@ -1460,29 +1622,35 @@ onUnmounted(() => {
 }
 
 .log-item {
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
-  padding: 4px 8px;
-  border-radius: 3px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  color: #e0e0e0;
 }
 
 .log-item.error {
-  color: #f85149;
-  background: rgba(248, 81, 73, 0.1);
+  color: #ff7875;
+  background: rgba(248, 81, 73, 0.15);
 }
 
 .log-item.success {
-  color: #3fb950;
+  color: #7cb9ff;
 }
 
 .log-time {
-  color: var(--text-muted);
-  margin-right: 8px;
+  color: rgba(255, 255, 255, 0.5);
+  margin-right: 10px;
 }
 
 .log-step {
-  font-weight: 500;
+  font-weight: 600;
+  color: #7cb9ff;
   margin-right: 8px;
+}
+
+.log-message {
+  color: #e8e8e8;
 }
 
 /* 生成中动画覆盖层 */
@@ -1643,36 +1811,37 @@ onUnmounted(() => {
 
 .generating-logs {
   width: 100%;
-  max-height: 120px;
+  max-height: 140px;
   overflow-y: auto;
-  background: #f8f9fa;
-  border-radius: 6px;
-  padding: 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 8px;
+  padding: 14px;
   text-align: left;
   margin-bottom: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .gen-log-item {
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .gen-log-time {
-  color: #909399;
-  margin-right: 8px;
+  color: rgba(255, 255, 255, 0.45);
+  margin-right: 10px;
 }
 
 .gen-log-msg {
-  color: #606266;
+  color: #c8c8c8;
 }
 
 .gen-log-item.success .gen-log-msg {
-  color: #67c23a;
+  color: #7cb9ff;
 }
 
 .gen-log-item.error .gen-log-msg {
-  color: #f56c6c;
+  color: #ff7875;
 }
 
 /* 对话框内样式 */
@@ -1744,6 +1913,7 @@ onUnmounted(() => {
 
 .a8-selected-count {
   font-size: 13px;
-  color: var(--text-secondary);
+  color: rgba(255, 255, 255, 0.75);
+  font-weight: 500;
 }
 </style>

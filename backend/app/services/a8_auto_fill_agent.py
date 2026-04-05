@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 class WorkHourItem(BaseModel):
     """工时条目"""
+
     activity_date: str  # YYYY-MM-DD
     job_type: str  # 任务类型：开发 / Bug修复 / 需求分析 等
     cost_hours: float  # 工时（小时）
@@ -98,22 +99,36 @@ def build_auto_fill_prompt(
 ## 已有工时条目示例（供参考）
 {existing_text}
 
-## 要求
-1. 根据报告内容，推断每个缺失工作日的工作任务
-2. 每条工时条目需要包含：
-   - activity_date: 工作日期（YYYY-MM-DD）
-   - job_type: 任务类型（开发 / Bug修复 / 需求分析 / 测试 / 代码审查 等）
-   - cost_hours: 工时数（小时，0.5 的整数倍，不超过 12 小时）
-   - description: 工作描述，包含 Jira Issue Code（如 PROJ-123）和具体工作内容
-3. 如果报告内容不足以推断某天的工作，可以根据整体工作模式合理推断
-4. 输出格式为 JSON 数组，每项包含上述字段
-5. 只输出 JSON，不要有其他文字
+## 重要要求
+1. **描述必须基于报告内容**：工作描述必须严格从上述报告内容中提取，不要编造、臆测或虚构报告中没有提到的任务号、项目名或工作内容
+2. **不要编造任务号**：如果报告内容中没有明确的 Jira Issue Code（如 PROJ-123），则不要在描述中添加任务号，直接描述工作内容即可
+3. **工时默认 8 小时**：每个工作日的工时默认为 8 小时，除非报告内容明确显示工作量较少
+4. **任务类型合理匹配**：根据报告内容选择合适的任务类型（开发 / Bug修复 / 需求分析 / 测试 / 代码审查 / 会议 / 文档 等）
+5. **描述要工作日常化**：使用日常工作中的自然语言描述，避免过于正式或模板化的表达
+
+## 工作日常化描述示例
+- ✅ "完成用户登录功能开发，修复了 session 过期问题"
+- ✅ "和产品对了一下需求，确认了订单流程的改动"
+- ✅ "修复了几个线上反馈的 bug，主要是数据加载慢的问题"
+- ✅ "写了用户模块的单元测试，覆盖了主要场景"
+- ✅ "参加了技术评审会，讨论了新架构方案"
+- ❌ "[PROJ-123] 完成了用户模块的接口开发"（不要编造任务号）
+- ❌ "执行了系统开发与维护工作"（太正式、太笼统）
+
+## 每条工时条目需要包含
+- activity_date: 工作日期（YYYY-MM-DD）
+- job_type: 任务类型（开发 / Bug修复 / 需求分析 / 测试 / 代码审查 / 会议 / 文档 等）
+- cost_hours: 工时数（小时，默认 8，0.5 的整数倍，不超过 12 小时）
+- description: 工作描述，基于报告内容，用日常工作语言描述
 
 ## 输出格式
+输出格式为 JSON 数组，每项包含上述字段，只输出 JSON，不要有其他文字
+
+## 输出示例
 ```json
 [
-  {{"activity_date": "2026-03-25", "job_type": "开发", "cost_hours": 8.0, "description": "[PROJ-123] 完成了用户模块的接口开发"}},
-  ...
+  {{"activity_date": "2026-03-25", "job_type": "开发", "cost_hours": 8.0, "description": "完成用户登录功能开发，修复了 session 过期问题"}},
+  {{"activity_date": "2026-03-26", "job_type": "测试", "cost_hours": 8.0, "description": "写了用户模块的单元测试，覆盖了主要场景"}}
 ]
 ```
 """
@@ -160,8 +175,12 @@ async def auto_fill_missing_workdays(
         return []
 
     from langchain_openai import ChatOpenAI
-    from langchain.prompts import HumanMessagePromptTemplate, SystemMessagePromptTemplate, ChatPromptTemplate
-    from langchain.schema import HumanMessage, SystemMessage
+    from langchain_core.prompts import (
+        HumanMessagePromptTemplate,
+        SystemMessagePromptTemplate,
+        ChatPromptTemplate,
+    )
+    from langchain_core.messages import HumanMessage, SystemMessage
 
     # 构建 prompt
     prompt_text = build_auto_fill_prompt(report_contents, missing_dates, existing_items)
@@ -176,14 +195,13 @@ async def auto_fill_missing_workdays(
     )
 
     # 调用 LLM
-    messages = [
-        SystemMessage(content="你是一个专业的工时助手，擅长根据工作报告生成准确的工时条目。"),
-        HumanMessage(content=prompt_text),
-    ]
+    prompt = prompt_text
 
     try:
-        response = await llm.agenerate([messages])
-        response_text = response.generations[0][0].text.strip()
+        response = await llm.ainvoke(
+            "你是一个专业的工时助手，擅长根据工作报告生成准确的工时条目。\n\n" + prompt
+        )
+        response_text = response.content.strip()
 
         # 解析响应
         items = parse_auto_fill_response(response_text)

@@ -20,14 +20,18 @@ class JiraClient:
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": "Mozilla/5.0"})
         self.session.headers.update({"Accept-Encoding": "identity"})
-        self.timeout = 60
+        # 连接超时 5 秒，读取超时 30 秒
+        self.connect_timeout = 5
+        self.read_timeout = 30
         self._logged_in = False
 
     def login(self) -> bool:
         """通过表单登录 Jira"""
         try:
             # 1. 获取登录页面
-            login_page = self.session.get(f"{self.url}/", timeout=self.timeout)
+            login_page = self.session.get(
+                f"{self.url}/", timeout=(self.connect_timeout, self.read_timeout)
+            )
             soup = BeautifulSoup(login_page.text, "html.parser")
 
             # 2. 查找登录表单
@@ -52,7 +56,11 @@ class JiraClient:
                 "login": "登录",
             }
 
-            response = self.session.post(action, data=login_data, timeout=self.timeout)
+            response = self.session.post(
+                action,
+                data=login_data,
+                timeout=(self.connect_timeout, self.read_timeout),
+            )
 
             # 5. 验证登录是否成功（检查重定向或页面内容）
             if response.status_code == 302:
@@ -85,7 +93,8 @@ class JiraClient:
         try:
             self._ensure_login()
             response = self.session.get(
-                f"{self.url}/rest/api/2/project", timeout=self.timeout
+                f"{self.url}/rest/api/2/project",
+                timeout=(self.connect_timeout, self.read_timeout),
             )
             if response.status_code == 200:
                 return response.json()
@@ -105,7 +114,9 @@ class JiraClient:
                 "fields": "*all",
             }
 
-            response = self.session.get(url, params=params, timeout=self.timeout)
+            response = self.session.get(
+                url, params=params, timeout=(self.connect_timeout, self.read_timeout)
+            )
 
             if response.status_code == 200:
                 data = response.json()
@@ -134,7 +145,9 @@ class JiraClient:
         try:
             self._ensure_login()
             url = f"{self.url}/rest/api/2/issue/{issue_key}/transitions"
-            response = self.session.get(url, timeout=self.timeout)
+            response = self.session.get(
+                url, timeout=(self.connect_timeout, self.read_timeout)
+            )
             if response.status_code == 200:
                 data = response.json()
                 return [
@@ -151,7 +164,9 @@ class JiraClient:
             self._ensure_login()
             url = f"{self.url}/rest/api/2/issue/{issue_key}/transitions"
             payload = {"transition": {"id": transition_id}}
-            response = self.session.post(url, json=payload, timeout=self.timeout)
+            response = self.session.post(
+                url, json=payload, timeout=(self.connect_timeout, self.read_timeout)
+            )
             return response.status_code in (200, 204)
         except Exception:
             return False

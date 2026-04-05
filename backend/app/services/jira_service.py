@@ -10,12 +10,14 @@ from app.models.database import get_db
 
 # 复用 mcp/jira-mcp-python 的 JiraClient
 # 支持开发环境和 PyInstaller 打包后环境
-if getattr(sys, '_MEIPASS', None):
+if getattr(sys, "_MEIPASS", None):
     # PyInstaller 打包后环境
     MCP_JIRA_DIR = Path(sys._MEIPASS)
 else:
     # 开发环境
-    MCP_JIRA_DIR = Path(__file__).parent.parent.parent.parent / "mcp" / "jira-mcp-python"
+    MCP_JIRA_DIR = (
+        Path(__file__).parent.parent.parent.parent / "mcp" / "jira-mcp-python"
+    )
 
 if str(MCP_JIRA_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_JIRA_DIR))
@@ -86,17 +88,18 @@ async def get_client() -> JiraClient:
 
     client = _get_client_sync(config)
 
-    # 尝试获取 projects 来验证登录状态，失败则重新登录
-    try:
-        projects = client.get_projects()
-        if not projects:
-            # 可能是 session 过期，重新登录
-            if not client.login():
-                raise RuntimeError("Jira 登录失败，请检查配置")
-    except Exception:
-        _client.login()
-        if not client.login():
-            raise RuntimeError("Jira 登录失败，请检查配置")
+    # 尝试验证登录状态，如果 Jira 不可达则快速失败（不阻塞其他请求）
+    if not client._logged_in:
+        try:
+            projects = client.get_projects()
+            if not projects:
+                if not client.login():
+                    raise RuntimeError("Jira 登录失败，请检查配置")
+        except RuntimeError:
+            raise
+        except Exception:
+            # 连接超时等异常不阻塞，允许后续请求继续执行
+            pass
 
     return client
 
