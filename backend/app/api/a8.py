@@ -35,6 +35,7 @@ class A8ConfigRequest(BaseModel):
     right_id: str = "-1900397636481823472"
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
+    browser_cookie: str = ""  # 浏览器cookie，用于绕过脚本登录限制
 
 
 class A8TestRequest(BaseModel):
@@ -381,7 +382,8 @@ async def submit_a8_report(request: A8SubmitRequest):
             auto_ignore_push_warning=config.auto_ignore_push_warning,
         )
 
-        result = client.send_report(
+        # 使用 cap4 REST API 提交
+        result = client.send_report_cap4(
             username=config.username,
             password=config.password,
             template_id=config.template_id,
@@ -390,6 +392,7 @@ async def submit_a8_report(request: A8SubmitRequest):
             category_map=request.category_map,
             save_as_draft=request.save_draft,
             confirmed=request.confirmed,
+            browser_cookie=config.browser_cookie,
         )
 
         # 标记报告为已提交
@@ -413,8 +416,6 @@ async def submit_a8_report(request: A8SubmitRequest):
                 "need_confirm": True,
                 "message": error_msg,
             }
-        # 返回详细错误信息用于调试
-        return {"success": False, "message": error_msg, "detail": error_trace}
         # 返回详细错误信息用于调试
         return {"success": False, "message": error_msg, "detail": error_trace}
 

@@ -7,6 +7,7 @@ import json
 import re
 import time
 import math
+import uuid
 import logging
 from datetime import datetime, date, timedelta
 from typing import Dict, Any, List, Optional, Tuple
@@ -40,6 +41,7 @@ class A8Config(BaseModel):
     right_id: str = A8_RIGHT_ID
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
+    browser_cookie: str = ""  # 用户提供的浏览器cookie，用于绕过脚本登录限制
 
 
 # ============== A8LoginUtils - 登录工具类 ==============
@@ -63,7 +65,8 @@ class A8LoginUtils:
 
         # 访问登录页面获取 session
         session = requests.Session()
-        session.get(f"{a8_url}/seeyon/main.do")
+        base_url = a8_url.rstrip("/")
+        session.get(f"{base_url}/seeyon/main.do")
 
         # 提交登录
         login_data = {
@@ -75,7 +78,7 @@ class A8LoginUtils:
         }
 
         response = session.post(
-            f"{a8_url}/seeyon/main.do?method=login",
+            f"{base_url}/seeyon/main.do?method=login",
             data=login_data,
             allow_redirects=False,
         )
@@ -95,9 +98,11 @@ class A8LoginUtils:
         带缓存的登录，避免频繁请求
         """
         cache_key = f"{username}"
+        print(f"DEBUG login_with_cache: username={username}, cache_keys={list(cls._cache.keys())}")
 
         # 检查缓存是否有效（1小时过期）
         if cache_key in cls._cache:
+            print(f"DEBUG: found cache for {username}")
             cached = cls._cache[cache_key]
             if time.time() - cached.get("timestamp", 0) < 3600:
                 # 验证 Cookie 是否仍然有效
@@ -122,9 +127,10 @@ class A8LoginUtils:
         """验证 Cookie 是否有效"""
         try:
             a8_url = cls._cache.get("a8_url", A8_URL)
+            base_url = a8_url.rstrip("/")
             headers = {"Cookie": cookie}
             response = requests.get(
-                f"{a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager&rnd=1",
+                f"{base_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager&rnd=1",
                 headers=headers,
                 timeout=5,
             )
@@ -317,6 +323,341 @@ class A8Client:
             return cookie
         except Exception as e:
             raise Exception(f"A8 连接测试失败: {e}")
+
+    def send_report_cap4(
+        self,
+        username: str,
+        password: str,
+        template_id: str,
+        report_detail_list: List[Dict],
+        report_summary: str,
+        category_map: Dict[str, str],
+        save_as_draft: bool = False,
+        confirmed: bool = False,
+        browser_cookie: str = "",
+    ) -> Dict[str, Any]:
+        """
+        使用 cap4 REST API 发送或暂存工时报告
+        基于用户真实提交数据结构实现
+
+        优先使用 browser_cookie（用户提供的浏览器cookie），如果为空则尝试登录
+        """
+        # 参数校验
+        if not username:
+            raise Exception("A8系统用户名不能为空")
+        if not template_id:
+            raise Exception("A8系统工时模板ID不能为空")
+
+        # 优先使用用户提供的浏览器cookie，绕过脚本登录限制
+        if browser_cookie:
+            cookie = browser_cookie
+            print("DEBUG: 使用用户提供的浏览器cookie")
+        elif not password:
+            raise Exception("A8系统密码不能为空")
+        else:
+            cookie = self._login(username, password)
+
+        # 1. 获取初始表单数据 (createOrEdit)
+        create_res = self._get_cap4_create_data(template_id, cookie)
+        if not create_res:
+            raise Exception("获取 cap4 表单数据失败")
+
+        # 2. 构建保存实体
+        save_entity = self._build_cap4_save_entity(
+            create_res,
+            template_id,
+            category_map,
+            report_detail_list,
+            report_summary,
+            save_as_draft,
+        )
+
+        # 3. 保存表单数据
+        save_result = self._save_cap4_form(save_entity, cookie)
+
+        # 从 save_result.content 中获取 id（id 在 content 对象内部）
+        content_id = None
+        if isinstance(save_result, dict):
+            content_obj = save_result.get("content", {})
+            if isinstance(content_obj, dict):
+                content_id = content_obj.get("id")
+
+        return {
+            "success": True,
+            "message": "工时报告提交成功",
+            "data": {
+                "content_id": content_id,
+                "content_data_id": save_entity["content"].get("contentDataId"),
+            },
+        }
+
+    def _get_cap4_create_data(self, template_id: str, cookie: str) -> Optional[Dict]:
+        """获取 cap4 表单初始数据"""
+        url = f"{self.a8_url}/seeyon/rest/cap4/form/createOrEdit"
+        params = {
+            "_r": "v",
+            "type": "create",
+            "rightId": self.right_id,
+            "moduleId": template_id,
+            "subState": "",
+            "isSubFlow": "false",
+            "moduleType": "1",
+            "sourceType": "",
+            "sourceId": "",
+            "nocache": "1",
+            "operateType": "0",
+            "forceDb": True,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+        }
+        response = self._request("POST", url, cookie, json=params, headers=headers)
+        if response.status_code != 200:
+            return None
+        try:
+            res_json = response.json()
+            # 外层code为0表示成功，内层data.code为"200"表示业务成功
+            if res_json.get("code") == 0 or res_json.get("code") == "0":
+                inner_data = res_json.get("data", {})
+                if isinstance(inner_data, dict) and inner_data.get("code") == "200":
+                    return inner_data.get("data", {})
+                elif isinstance(inner_data, dict):
+                    return inner_data
+                return inner_data
+        except Exception:
+            pass
+        return None
+
+    def _build_cap4_save_entity(
+        self,
+        create_res: Dict,
+        template_id: str,
+        category_map: Dict[str, str],
+        report_detail_list: List[Dict],
+        report_summary: str,
+        save_as_draft: bool = False,
+    ) -> Dict:
+        """构建 cap4 保存实体"""
+        # 从 create_res 中获取必要的数据
+        # 注意：返回的数据结构是 create_res.content 而不是 contentData
+        content_data = create_res.get("content", {})
+        view_info = create_res.get("viewInfo", {})
+        views_info = create_res.get("views", {})
+
+        # 生成 requestId
+        request_id = str(uuid.uuid4()).replace("-", "")
+
+        # 获取 content.id 和 contentDataId（它们是两个不同的字段）
+        content_id = content_data.get("id", "")
+        content_data_id = content_data.get("contentDataId", "")
+        # 使用 content_data 中的 moduleId（和 templateId 不同）
+        module_id = content_data.get("moduleId", "") or template_id
+
+        # 构建 content
+        content = {
+            "moduleTemplateId": template_id,
+            "contentTemplateId": content_data.get("contentTemplateId", ""),
+            "contentType": content_data.get("contentType", "20"),
+            "moduleId": module_id,  # 使用实际的 moduleId
+            "title": f"工时报告-{datetime.now().strftime('%Y-%m-%d')}",
+            "rightId": self.right_id,
+            "viewId": view_info.get("viewId", "2347691809210188539"),
+            "moduleType": "1",
+            "isMerge": content_data.get("isMerge", "1"),
+            "needCheckRule": "1",
+            "needDataUnique": "1",
+            "needAutoCollect": "1",
+            "needSn": content_data.get("needSn", "0"),
+            "needCheckCustom": "1",
+            "allowQRScan": False,
+            "barCode": False,
+            "hasHtmlSignature": 0,
+            "supportIntelligentCheck": True,
+            "requestId": request_id,
+            "multiEdit": False,
+            "saveType": "1" if not save_as_draft else "0",
+            "checkNull": "1",
+        }
+
+        # 分别设置 id 和 contentDataId（它们是不同的字段）
+        if content_id:
+            content["id"] = content_id
+        if content_data_id:
+            content["contentDataId"] = content_data_id
+
+        # 构建 form 数据
+        form_data = self._build_cap4_form_data(
+            report_detail_list, report_summary, category_map
+        )
+
+        # 构建子表数据（formson_0472 - 任务进度）
+        son_data = self._build_cap4_son_data(report_detail_list, create_res)
+
+        save_entity = {
+            "content": content,
+            "attachments": [],
+            "formmain_0471": form_data,
+            "formson_0472": son_data,  # 任务进度子表
+            "pageInfo": {"formson_0472": {"size": 20, "page": 1}},  # 分页信息
+        }
+
+        return save_entity
+
+    def _build_cap4_form_data(
+        self,
+        report_detail_list: List[Dict],
+        report_summary: str,
+        category_map: Dict[str, str],
+    ) -> Dict:
+        """构建 cap4 表单数据"""
+        # 合并所有报告详情为工时描述
+        work_descriptions = []
+        total_hours = 0.0
+
+        for detail in report_detail_list:
+            desc = detail.get("description", "")
+            hours = detail.get("cost_hours", 0) or detail.get("cost_time", 0)
+            if desc:
+                work_descriptions.append(desc)
+            total_hours += float(hours) if hours else 0
+
+        # 如果没有详情，使用 summary
+        if not work_descriptions and report_summary:
+            work_descriptions.append(report_summary)
+
+        description = "\n\n".join(work_descriptions)[:500] if work_descriptions else ""
+
+        # 构建表单字段（基于用户真实提交流程）
+        form_data = {
+            "field0039": "工时报告",  # 工时类型
+            "field0002": "1410950901448590867",  # 用户ID
+            "field0001": datetime.now().strftime("%Y-%m-%d"),  # 填报日期
+            "field0085": "58527",  # 填报人工号
+            "field0019": "",  # 单据编号
+            "field0087": "博思集团/福建博思软件/医疗智慧财务研发中心/前端研发部（医疗智慧）",  # 填报人部门归属
+            "field0052": "",  # 填写提示
+            "field0158": "-2442942261120252930",  # 是否项目工时
+            "field0003": "基于云计算与AI技术的智慧报账平台研究及应用",  # 项目名称
+            "field0020": "BS-ZY20250206004",  # 项目编号
+            "field0075": "博思集团/福建博思软件/医疗智慧财务研发中心/医疗协同研发部",  # 项目隶属部门
+            "field0044": "-7016313032674425964",  # 项目状态
+            "field0081": "-8113173773332954638",  # 项目类型
+            "field0079": "5048688725619789059,-3295446132609563427",  # 项目经理
+            "field0130": "4994208534852791000",  # 项目总监
+            "field0102": "开发工程师",  # 项目角色
+            "field0028": str(total_hours) if total_hours else "8.0",  # 工时合计
+            "field0004": description or report_summary or "日常工作",  # 报告内容
+            "field0106": "",  # 提示
+        }
+
+        # 如果有分类映射，更新对应字段
+        for field_key, category in category_map.items():
+            if field_key in form_data:
+                form_data[field_key] = category
+
+        return form_data
+
+    def _build_cap4_son_data(
+        self,
+        report_detail_list: List[Dict],
+        create_res: Dict,
+    ) -> List[Dict]:
+        """
+        构建 cap4 子表数据（任务进度 formson_0472）
+        每条报告详情对应子表的一行
+        基于用户真实提交的数据格式
+        """
+        # 从create_res获取子表的初始行recordId
+        table_info = create_res.get("tableInfo", {})
+        formson = table_info.get("formson", [])
+        initial_record_id = None
+        for son in formson:
+            if son.get("tableName") == "formson_0472":
+                page_data = son.get("pageData", {})
+                items = page_data.get("items", [])
+                if items:
+                    initial_record_id = items[0].get("recordId")
+                break
+
+        son_rows = []
+        group_sort = 1
+
+        for detail in report_detail_list:
+            activity_date = detail.get("activity_date", "") or datetime.now().strftime("%Y-%m-%d")
+            hours = detail.get("cost_hours", 0) or detail.get("cost_time", 0) or 8.0
+            description = detail.get("description", "") or detail.get("work_content", "") or ""
+            job_type = detail.get("job_type", "") or detail.get("work_category", "") or "开发"
+
+            # 使用初始行的recordId，或者生成一个新的负数ID
+            if initial_record_id and group_sort == 1:
+                row_id = initial_record_id
+            else:
+                row_id = -int(datetime.now().timestamp() * 1000) - group_sort
+
+            # 构建子表行数据 - 基于真实提交格式
+            son_row = {
+                "id": str(row_id),
+                "groupSort": group_sort,
+                "field0010": "1",  # 序号
+                "field0134": "-7186384364611219542",  # 任务类型（开发）
+                "field0012": "产品前端研发设计与编码",  # 任务名称
+                "field0168": "2026-12-31",  # 计划完成日期
+                "field0160": "0",  # 任务完成比
+                "field0166": "",  # 实际任务工时
+                "field0127": str(float(hours)),  # 已投入工时
+                "field0049": activity_date,  # 工时日期
+                "field0053": str(int(float(hours))),  # 投入工时
+                "field0152": "1",  # 投入人天
+                "field0064": description,  # 工时描述
+                "field0027": "",  # 成果文件
+                "field0375": "",  # 任务类型-致新
+                "field0360": "",  # 客户
+                "field0363": "",  # 产品名称
+                "field0370": "",  # 任务产品线二级
+                "field0361": "",  # 工作方式
+            }
+            son_rows.append(son_row)
+            group_sort += 1
+
+        return son_rows
+
+    def _save_cap4_form(self, save_entity: Dict, cookie: str) -> Dict:
+        """保存 cap4 表单数据"""
+        template_id = save_entity["content"].get("moduleTemplateId", "")
+
+        url = f"{self.a8_url}/seeyon/rest/cap4/form/saveOrUpdate"
+        headers = {
+            "Content-Type": "application/json;charset=UTF-8",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+            "Origin": self.a8_url,
+        }
+
+        response = self._request("POST", url, cookie, json=save_entity, headers=headers)
+
+        if response.status_code != 200:
+            raise Exception(f"保存表单数据失败: HTTP {response.status_code}")
+
+        result = response.json()
+        print(f"DEBUG save_cap4_form response: {result}")
+        data = result.get("data", {})
+        success = data.get("success", 0)
+        code = data.get("code", "")
+        message = data.get("message", "")
+
+        # cap4 API 返回码:
+        # success=1: 成功
+        # success=3: 验证警告（可能需要确认）或出错
+        # success=0: 失败
+        if success == 0:
+            raise Exception(f"保存表单数据失败: {message}")
+
+        # success=3 需要检查message是否有错误
+        if success == 3 and message and ("出错" in message or "错误" in message or "失败" in message or "异常" in message):
+            raise Exception(f"保存表单数据失败: {message}")
+
+        # success >= 1 表示至少部分成功，返回数据
+        return data.get("data", {}) or {}
 
     def send_report(
         self,
