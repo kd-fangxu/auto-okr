@@ -21,7 +21,7 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 # A8 系统常量（默认值）
-A8_URL = "http://pp.bosssoft.com.cn:28101"
+A8_URL = "http://120.35.0.67:28101"
 A8_SYSTEM_TEMPLATE_ID = "17753127188530"
 A8_RIGHT_ID = "-1900397636481823472"
 A8_HOURS_OF_DAY = 8
@@ -56,41 +56,140 @@ class A8LoginUtils:
     def set_a8_url(cls, url: str):
         cls._cache["a8_url"] = url
 
+    # 类变量：缓存 crypto.js 内容和 MiniRacer 上下文
+    _crypto_js: Optional[str] = None
+    _v8_context: Optional[Any] = None
+
+    @classmethod
+    def _get_crypto_js(cls) -> str:
+        """获取 crypto.js 内容（类级别缓存）"""
+        if cls._crypto_js is None:
+            crypto_url = "http://pp.bosssoft.com.cn:28101/seeyon/common/js/crypto.js?V=V8_1SP2_230116_1705096"
+            cls._crypto_js = requests.get(crypto_url).text
+        return cls._crypto_js
+
+    @classmethod
+    def _get_v8_context(cls):
+        """获取 MiniRacer V8 上下文（类级别缓存，和 Java V8 引擎行为一致）"""
+        if cls._v8_context is None:
+            from py_mini_racer import py_mini_racer
+            crypto_js = cls._get_crypto_js()
+            ctx = py_mini_racer.MiniRacer()
+            ctx.eval(crypto_js)
+            ctx.eval("""
+function encryptPassword(oPwd, _SecuritySeed) {
+    return CryptoJS.DES.encrypt(CryptoJS.enc.Utf8.parse(oPwd), _SecuritySeed).toString();
+}
+""")
+            cls._v8_context = ctx
+        return cls._v8_context
+
+    @classmethod
+    def _encrypt_password(cls, password: str, security_seed: str) -> str:
+        """使用 MiniRacer V8 引擎加密密码，和 Java A8LoginUtils.encryptPwd() 完全一致"""
+        ctx = cls._get_v8_context()
+        return ctx.call('encryptPassword', password, security_seed)
+
     @classmethod
     def login(cls, username: str, password: str) -> str:
         """
         单次登录，返回 Cookie
+        和 Java A8LoginUtils.login() 完全一致的实现
+        使用 Python requests 确保行为一致
         """
+        import requests
+        import re
+
         a8_url = cls._cache.get("a8_url", A8_URL)
-
-        # 访问登录页面获取 session
-        session = requests.Session()
         base_url = a8_url.rstrip("/")
-        session.get(f"{base_url}/seeyon/main.do")
 
-        # 提交登录
-        login_data = {
-            "loginName": username,
-            "password": password,
-            "csrfToken": "",
-            "lt": "",
-            "rememberName": "true",
+        # 1. 获取 SecuritySeed 和初始 Cookie（同一次请求，和 Java 保持一致）
+        session = requests.Session()
+        response = session.get(f"{base_url}/seeyon/main.do", timeout=30)
+        response.raise_for_status()
+
+        # 提取 SecuritySeed
+        pattern = r"_SecuritySeed\s*=\s*'([0-9-]+)'"
+        matcher = re.search(pattern, response.text)
+        if not matcher:
+            raise Exception("未找到安全种子 (SecuritySeed)")
+
+        security_seed = matcher.group(1)
+        logger.debug(f"获取到 SecuritySeed: {security_seed}")
+
+        # 获取所有 Cookie（和 Java getCookieFromResponse 一致）
+        # Java 代码格式: JSESSIONID=xxx; ts=yyy; (注意分号后有空格)
+        cookies_list = []
+        for name, value in session.cookies.items():
+            cookies_list.append(f"{name}={value}")
+        seed_cookie = "; ".join(cookies_list)
+        if not seed_cookie:
+            raise Exception("未获取到 Cookie")
+        logger.debug(f"获取到 Seed Cookie: {seed_cookie}")
+
+        # 2. 加密密码（和 Java encryptPwd() 完全一致）
+        encrypt_pwd = cls._encrypt_password(password, security_seed)
+        logger.debug(f"加密后的密码: {encrypt_pwd}")
+
+        # 3. POST 登录（和 Java login() 完全一致）
+        # 构建表单数据，使用 URLEncodeUtil.encodeAll 相同的编码逻辑
+        import urllib.parse
+        form_data = {
+            "authorization": "",
+            "login.timezone": "GMT+8:00",
+            "province": "",
+            "city": "",
+            "redirect_url": "",
+            "token_login_app_id": "",
+            "token_login_third_user_id": "",
+            "request_auth_authenticator": "",
+            "rectangle": "",
+            "login_username": username,
+            "trustdo_type": "",
+            "login_password": encrypt_pwd,
+            "login_validatePwdStrength": "3",
+            "selGroup": "",
+            "phone_number": "",
+            "login_smsVerifyCode": "",
+            "trustdo_type": "",  # 重复字段
+            "random": "",
+            "fontSize": "12",
+            "screenWidth": "1920",
+            "screenHeight": "1080",
+        }
+        encoded_data = urllib.parse.urlencode(form_data, safe='')
+
+        headers = {
+            "Cookie": seed_cookie,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": f"{base_url}/seeyon/main.do",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         }
 
-        response = session.post(
+        login_response = requests.post(
             f"{base_url}/seeyon/main.do?method=login",
-            data=login_data,
+            data=encoded_data,
+            headers=headers,
             allow_redirects=False,
+            timeout=30,
         )
 
-        # 从响应头获取 Set-Cookie
-        cookies = session.cookies.get_dict()
-        cookie_str = "; ".join([f"{k}={v}" for k, v in cookies.items()])
+        # 解析响应
+        login_ok = login_response.headers.get("loginok", "")
+        login_error = login_response.headers.get("loginerror", "")
 
-        if not cookie_str:
-            raise Exception("A8 登录失败：未获取到有效 Cookie")
+        if login_ok.lower() != "ok":
+            raise Exception(f"A8 登录失败：loginok={login_ok}, loginerror={login_error}")
 
-        return cookie_str
+        # 获取新的 JSESSIONID
+        new_jsessionid = login_response.cookies.get("JSESSIONID", "")
+        if not new_jsessionid:
+            raise Exception("A8 登录失败：未获取到新的 JSESSIONID Cookie")
+
+        new_cookie = f"JSESSIONID={new_jsessionid}"
+
+        logger.info(f"A8 登录成功，用户: {username}")
+        return new_cookie
 
     @classmethod
     def login_with_cache(cls, username: str, password: str) -> str:
