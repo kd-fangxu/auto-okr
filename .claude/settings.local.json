@@ -10,7 +10,8 @@
       "Bash(netstat:*)",
       "Bash(do:*)",
       "Bash(find:*)",
-      "Bash(wmic process:*)"
+      "Bash(wmic process:*)",
+      "Bash(./doctor:*)"
     ]
   }
 }
