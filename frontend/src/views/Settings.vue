@@ -398,6 +398,7 @@ const testA8Connection = async () => {
   a8Testing.value = true;
   try {
     const { data } = await a8Api.testA8Connection({
+      url: a8Form.value.url,
       username: a8Form.value.username,
       password: a8Form.value.password,
     });

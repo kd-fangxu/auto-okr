@@ -39,6 +39,7 @@ class A8ConfigRequest(BaseModel):
 
 
 class A8TestRequest(BaseModel):
+    url: str
     username: str
     password: str
 
@@ -99,7 +100,7 @@ async def save_a8_config_api(config: A8ConfigRequest):
 async def test_a8_connection(request: A8TestRequest):
     """测试 A8 连接"""
     try:
-        client = A8Client(a8_url="http://pp.bosssoft.com.cn:28101")
+        client = A8Client(a8_url=request.url)
         cookie = client.test_connection(request.username, request.password)
         return {"success": True, "message": "连接成功"}
     except Exception as e:

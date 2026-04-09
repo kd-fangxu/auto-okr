@@ -41,7 +41,7 @@ export const a8Api = {
   },
 
   // 测试连接
-  testA8Connection(data: { username: string; password: string }) {
+  testA8Connection(data: { url: string; username: string; password: string }) {
     return api.post<{ success: boolean; message: string }>("/a8/test", data)
   },
 
