@@ -437,7 +437,7 @@ class A8Client:
     ) -> Dict[str, Any]:
         """
         使用 cap4 REST API 发送或暂存工时报告
-        基于用户真实提交数据结构实现
+        与 Java sendReport 方法完全一致
 
         优先使用 browser_cookie（用户提供的浏览器cookie），如果为空则尝试登录
         """
@@ -446,22 +446,25 @@ class A8Client:
             raise Exception("A8系统用户名不能为空")
         if not template_id:
             raise Exception("A8系统工时模板ID不能为空")
+        if not password:
+            raise Exception("A8系统密码不能为空")
 
         # 优先使用用户提供的浏览器cookie，绕过脚本登录限制
         if browser_cookie:
             cookie = browser_cookie
             print("DEBUG: 使用用户提供的浏览器cookie")
-        elif not password:
-            raise Exception("A8系统密码不能为空")
         else:
             cookie = self._login(username, password)
 
-        # 1. 获取初始表单数据 (createOrEdit)
+        # 1. 获取 CollaborationInfo（与 Java line 144 一致）
+        collab_info = self._get_collaboration_info(template_id, cookie)
+
+        # 2. 获取初始表单数据 (createOrEdit)
         create_res = self._get_cap4_create_data(template_id, cookie)
         if not create_res:
             raise Exception("获取 cap4 表单数据失败")
 
-        # 2. 构建保存实体
+        # 3. 构建保存实体
         save_entity = self._build_cap4_save_entity(
             create_res,
             template_id,
@@ -471,8 +474,11 @@ class A8Client:
             save_as_draft,
         )
 
-        # 3. 保存表单数据
+        # 4. 保存表单数据
         save_result = self._save_cap4_form(save_entity, cookie)
+
+        # 5. 提交表单数据（与 Java line 159 submitFormData 一致）
+        self._submit_form_data(collab_info, save_entity, save_result, cookie)
 
         # 从 save_result.content 中获取 id（id 在 content 对象内部）
         content_id = None
@@ -486,7 +492,7 @@ class A8Client:
             "message": "工时报告提交成功",
             "data": {
                 "content_id": content_id,
-                "content_data_id": save_entity["content"].get("contentDataId"),
+                "content_data_id": save_result.get("contentDataId"),
             },
         }
 
@@ -581,8 +587,10 @@ class A8Client:
             "supportIntelligentCheck": True,
             "requestId": request_id,
             "multiEdit": False,
-            "saveType": "1" if not save_as_draft else "0",
-            "checkNull": "1",
+            # 与 Java line 706-712 一致：saveType="5" AND optType="saveAs" 为保存草稿
+            "saveType": "5" if save_as_draft else "1",
+            "optType": "saveAs" if save_as_draft else "",
+            "checkNull": "1" if not save_as_draft else "0",
         }
 
         # 分别设置 id 和 contentDataId（它们是不同的字段）
@@ -1083,11 +1091,15 @@ class A8Client:
         }
 
         # 获取关联任务 ID（与 Java line 797-808 一致）
-        relation_data_str = first_item.get("field0012", {}).get("relationData", "")
+        relation_data = first_item.get("field0012", {}).get("relationData", {})
+        # relationData 可能是 dict（已解析的 JSON）或 JSON 字符串
         job_relation_ship_id = None
-        if relation_data_str:
+        if relation_data:
             try:
-                rel_data = json.loads(relation_data_str)
+                if isinstance(relation_data, str):
+                    rel_data = json.loads(relation_data)
+                else:
+                    rel_data = relation_data
                 job_relation_ship_id = rel_data.get("relationShipId")
             except Exception:
                 pass
@@ -1420,6 +1432,8 @@ class A8Client:
         comment_deal["moduleId"] = summary_id
         comment_deal["content_coll"] = ""
 
+        # 注意：save_result 是 _save_or_update 返回的 content 对象（已经提取了嵌套的 content）
+        # save_result 顶层就有 id，不需要再从 save_result.content 中获取
         col_main_data["formRecordid"] = content.get("contentDataId", "")
         col_main_data["contentSaveId"] = save_result.get("id", "")
         col_main_data["contentDataId"] = content.get("contentDataId", "")
@@ -1437,7 +1451,7 @@ class A8Client:
         next_monday = now.date() + timedelta(days=days_until_monday)
         col_main_data["deadLineDateTime"] = next_monday.strftime("%Y-%m-%d 00:00")
 
-        col_main_data["bodyType"] = collab_info.get("bodyType", "")
+        col_main_data["bodyType"] = collab_info.get("body_type", "")
 
         # 流程默认值（与 Java line 277-308 一致）
         col_main_data["processTermType"] = "0"
