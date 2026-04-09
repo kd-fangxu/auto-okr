@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 # A8 系统常量（默认值）
 A8_URL = "http://120.35.0.67:28101"
 A8_SYSTEM_TEMPLATE_ID = "17753127188530"
-A8_RIGHT_ID = "-1900397636481823472"
+A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
 A8_HOURS_OF_DAY = 8
 DEFAULT_JOB_TYPE_NAME = "开发"
 
@@ -542,7 +542,12 @@ class A8Client:
         # 注意：返回的数据结构是 create_res.content 而不是 contentData
         content_data = create_res.get("content", {})
         view_info = create_res.get("viewInfo", {})
-        views_info = create_res.get("views", {})
+        views_list = create_res.get("views", [])
+
+        # 从 views 中获取正确的 rightId（第一个 view 的 rightId）
+        content_right_id = self.right_id
+        if views_list and isinstance(views_list, list):
+            content_right_id = views_list[0].get("rightId", self.right_id)
 
         # 生成 requestId
         request_id = str(uuid.uuid4()).replace("-", "")
@@ -560,11 +565,12 @@ class A8Client:
             "contentType": content_data.get("contentType", "20"),
             "moduleId": module_id,  # 使用实际的 moduleId
             "title": f"工时报告-{datetime.now().strftime('%Y-%m-%d')}",
-            "rightId": self.right_id,
+            "rightId": content_right_id,  # 使用 views 中的 rightId，而不是 self.right_id
             "viewId": view_info.get("viewId", "2347691809210188539"),
             "moduleType": "1",
             "isMerge": content_data.get("isMerge", "1"),
-            "needCheckRule": "1",
+            # 保存为草稿时，不检查规则（与 Java line 701 一致）
+            "needCheckRule": "0" if save_as_draft else "1",
             "needDataUnique": "1",
             "needAutoCollect": "1",
             "needSn": content_data.get("needSn", "0"),
@@ -746,16 +752,25 @@ class A8Client:
 
         # cap4 API 返回码:
         # success=1: 成功
-        # success=3: 验证警告（可能需要确认）或出错
         # success=0: 失败
+        # success=3: 验证警告（可能需要确认）或出错
+        # success=4: 操作异常（如 1003 错误码）
         if success == 0:
             raise Exception(f"保存表单数据失败: {message}")
 
-        # success=3 需要检查message是否有错误
-        if success == 3 and message and ("出错" in message or "错误" in message or "失败" in message or "异常" in message):
-            raise Exception(f"保存表单数据失败: {message}")
+        # success != 1 表示失败（与 Java 逻辑一致）
+        if success != 1:
+            error_msg = f"保存表单数据失败: success={success}, code={code}, message={message}"
+            if code == "3003":
+                raise Exception(f"数据校验错误: {message}")
+            elif code == "3006":
+                raise Exception(f"无权操作，请重新登录: {message}")
+            elif code == "1003":
+                raise Exception(f"操作异常: {message}")
+            else:
+                raise Exception(error_msg)
 
-        # success >= 1 表示至少部分成功，返回数据
+        # success=1 成功
         return data.get("data", {}) or {}
 
     def send_report(
