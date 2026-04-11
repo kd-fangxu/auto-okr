@@ -42,6 +42,7 @@
             type="password"
             show-password
             :placeholder="currentProvider?.keyPlaceholder || '请输入 API Key'"
+            autocomplete="off"
           />
           <div class="form-tip" v-if="currentProvider?.keyTip">
             {{ currentProvider.keyTip }}
@@ -128,6 +129,7 @@
             type="password"
             show-password
             placeholder="Jira 密码"
+            autocomplete="off"
           />
         </el-form-item>
         <el-form-item>
@@ -168,18 +170,7 @@
             type="password"
             show-password
             placeholder="A8 密码"
-          />
-        </el-form-item>
-        <el-form-item label="模板 ID">
-          <el-input
-            v-model="a8Form.template_id"
-            placeholder="A8 工时模板 ID"
-          />
-        </el-form-item>
-        <el-form-item label="Right ID">
-          <el-input
-            v-model="a8Form.right_id"
-            placeholder="A8 表单 rightId"
+            autocomplete="off"
           />
         </el-form-item>
         <el-form-item>
@@ -282,7 +273,7 @@ const loadJiraConfig = async () => {
     if (data.configured) {
       jiraForm.value.url = data.url || "";
       jiraForm.value.username = data.username || "";
-      // password is masked, don't fill it
+      jiraForm.value.password = data.password || "";
     }
   } catch {
     jiraConfigured.value = false;
@@ -351,8 +342,6 @@ const a8Form = ref({
   url: "",
   username: "",
   password: "",
-  template_id: "17753127188530",
-  right_id: "-1900397636481823472",
   auto_approve: false,
 });
 
@@ -363,10 +352,8 @@ const loadA8Config = async () => {
     if (data.configured && data.data) {
       a8Form.value.url = data.data.url || "";
       a8Form.value.username = data.data.username || "";
-      a8Form.value.template_id = data.data.template_id || "17753127188530";
-      a8Form.value.right_id = data.data.right_id || "-1900397636481823472";
+      a8Form.value.password = data.data.password || "";
       a8Form.value.auto_approve = data.data.auto_approve || false;
-      // password is masked, don't fill it
     }
   } catch {
     a8Configured.value = false;

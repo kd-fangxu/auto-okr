@@ -496,6 +496,36 @@
         </div>
 
         <div class="confirm-card">
+          <!-- 模板选择 -->
+          <div class="template-selection">
+            <div class="section-header">
+              <el-icon class="section-icon"><Document /></el-icon>
+              <span class="section-title">选择 A8 模板</span>
+            </div>
+            <el-select
+              v-model="selectedTemplateId"
+              placeholder="请选择模板"
+              style="width: 100%"
+              :loading="templateLoading"
+              @focus="loadTemplates"
+            >
+              <el-option
+                v-for="t in templateList"
+                :key="t.id"
+                :label="t.name"
+                :value="t.id"
+              />
+            </el-select>
+            <div v-if="templateError" class="template-error">
+              <el-icon><Warning /></el-icon>
+              {{ templateError }}
+              <el-button size="small" @click="loadTemplates">重试</el-button>
+            </div>
+            <div v-if="templateList.length === 0 && !templateLoading && !templateError" class="template-empty">
+              当前账号下未找到可用模板，请联系管理员
+            </div>
+          </div>
+
           <div class="confirm-item">
             <span class="confirm-label">时间范围</span>
             <span class="confirm-value"
@@ -669,6 +699,35 @@ const submitting = ref(false);
 const editMode = ref(false);
 const autoFilling = ref(false);
 
+// 模板选择
+const templateList = ref<Array<{ id: string; name: string }>>([]);
+const selectedTemplateId = ref("");
+const templateLoading = ref(false);
+const templateError = ref("");
+
+const loadTemplates = async () => {
+  if (templateList.value.length > 0) return; // 已加载则跳过
+  templateLoading.value = true;
+  templateError.value = "";
+  try {
+    const { data } = await a8Api.getTemplates();
+    if (data.success) {
+      templateList.value = data.data || [];
+      // 如果之前配置过模板，默认选中
+      const savedTemplateId = localStorage.getItem("a8_last_template_id");
+      if (savedTemplateId && templateList.value.some((t) => t.id === savedTemplateId)) {
+        selectedTemplateId.value = savedTemplateId;
+      }
+    } else {
+      templateError.value = data.message || "加载模板失败";
+    }
+  } catch (e: any) {
+    templateError.value = e.message || "加载模板失败";
+  } finally {
+    templateLoading.value = false;
+  }
+};
+
 // AI 补全
 const autoFillResults = ref<
   Array<{
@@ -712,6 +771,15 @@ watch(visible, (val) => {
       confirmEndDate.value = endDates.sort()[endDates.length - 1];
     editMode.value = false;
     autoFillResults.value = [];
+    // 重置模板选择状态
+    templateList.value = [];
+    selectedTemplateId.value = "";
+    templateError.value = "";
+    // 尝试恢复上次选择的模板
+    const savedTemplateId = localStorage.getItem("a8_last_template_id");
+    if (savedTemplateId) {
+      selectedTemplateId.value = savedTemplateId;
+    }
   }
 });
 
@@ -961,11 +1029,18 @@ const addItem = () => {
 };
 
 const handleSaveDraft = async () => {
+  if (!selectedTemplateId.value) {
+    ElMessage.warning("请选择 A8 模板");
+    return;
+  }
   submitting.value = true;
   try {
+    localStorage.setItem("a8_last_template_id", selectedTemplateId.value);
+
     const { data } = await a8Api.saveDraft({
       report_ids: selectedReportIds.value,
       summary: `工时报告-${selectedReportIds.value.length}份`,
+      template_id: selectedTemplateId.value,
       category_map: {},
     });
     if (data.success) {
@@ -983,11 +1058,19 @@ const handleSaveDraft = async () => {
 };
 
 const handleSubmit = async () => {
+  if (!selectedTemplateId.value) {
+    ElMessage.warning("请选择 A8 模板");
+    return;
+  }
   submitting.value = true;
   try {
+    // 保存选择的模板到 localStorage
+    localStorage.setItem("a8_last_template_id", selectedTemplateId.value);
+
     const { data } = await a8Api.submitReport({
       report_ids: selectedReportIds.value,
       summary: `工时报告-${selectedReportIds.value.length}份`,
+      template_id: selectedTemplateId.value,
       category_map: {},
     });
     if (data.success) {
@@ -1647,6 +1730,25 @@ const handleSubmit = async () => {
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+
+.template-selection {
+  margin-bottom: 24px;
+}
+
+.template-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #e6a23c;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.template-empty {
+  color: var(--text-tertiary);
+  margin-top: 8px;
+  font-size: 13px;
 }
 
 .confirm-card {

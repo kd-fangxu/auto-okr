@@ -22,8 +22,6 @@ logger = logging.getLogger(__name__)
 
 # A8 系统常量（默认值）
 A8_URL = "http://120.35.0.67:28101"
-A8_SYSTEM_TEMPLATE_ID = "17753127188530"
-A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
 A8_HOURS_OF_DAY = 8
 DEFAULT_JOB_TYPE_NAME = "开发"
 
@@ -37,8 +35,6 @@ class A8Config(BaseModel):
     url: str = A8_URL
     username: str = ""
     password: str = ""
-    template_id: str = A8_SYSTEM_TEMPLATE_ID
-    right_id: str = A8_RIGHT_ID
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
     browser_cookie: str = ""  # 用户提供的浏览器cookie，用于绕过脚本登录限制
@@ -73,6 +69,7 @@ class A8LoginUtils:
         """获取 MiniRacer V8 上下文（类级别缓存，和 Java V8 引擎行为一致）"""
         if cls._v8_context is None:
             from py_mini_racer import py_mini_racer
+
             crypto_js = cls._get_crypto_js()
             ctx = py_mini_racer.MiniRacer()
             ctx.eval(crypto_js)
@@ -88,7 +85,7 @@ function encryptPassword(oPwd, _SecuritySeed) {
     def _encrypt_password(cls, password: str, security_seed: str) -> str:
         """使用 MiniRacer V8 引擎加密密码，和 Java A8LoginUtils.encryptPwd() 完全一致"""
         ctx = cls._get_v8_context()
-        return ctx.call('encryptPassword', password, security_seed)
+        return ctx.call("encryptPassword", password, security_seed)
 
     @classmethod
     def login(cls, username: str, password: str) -> str:
@@ -134,6 +131,7 @@ function encryptPassword(oPwd, _SecuritySeed) {
         # 3. POST 登录（和 Java login() 完全一致）
         # 构建表单数据，使用 URLEncodeUtil.encodeAll 相同的编码逻辑
         import urllib.parse
+
         form_data = {
             "authorization": "",
             "login.timezone": "GMT+8:00",
@@ -157,7 +155,7 @@ function encryptPassword(oPwd, _SecuritySeed) {
             "screenWidth": "1920",
             "screenHeight": "1080",
         }
-        encoded_data = urllib.parse.urlencode(form_data, safe='')
+        encoded_data = urllib.parse.urlencode(form_data, safe="")
 
         headers = {
             "Cookie": seed_cookie,
@@ -179,7 +177,9 @@ function encryptPassword(oPwd, _SecuritySeed) {
         login_error = login_response.headers.get("loginerror", "")
 
         if login_ok.lower() != "ok":
-            raise Exception(f"A8 登录失败：loginok={login_ok}, loginerror={login_error}")
+            raise Exception(
+                f"A8 登录失败：loginok={login_ok}, loginerror={login_error}"
+            )
 
         # 获取新的 JSESSIONID
         new_jsessionid = login_response.cookies.get("JSESSIONID", "")
@@ -197,7 +197,9 @@ function encryptPassword(oPwd, _SecuritySeed) {
         带缓存的登录，避免频繁请求
         """
         cache_key = f"{username}"
-        print(f"DEBUG login_with_cache: username={username}, cache_keys={list(cls._cache.keys())}")
+        print(
+            f"DEBUG login_with_cache: username={username}, cache_keys={list(cls._cache.keys())}"
+        )
 
         # 检查缓存是否有效（1小时过期）
         if cache_key in cls._cache:
@@ -338,11 +340,9 @@ class A8Client:
     def __init__(
         self,
         a8_url: str = A8_URL,
-        right_id: str = A8_RIGHT_ID,
         auto_ignore_push_warning: bool = False,
     ):
         self.a8_url = a8_url
-        self.right_id = right_id
         self.auto_ignore_push_warning = auto_ignore_push_warning
         self.session = requests.Session()
         self.session.headers.update(
@@ -472,6 +472,7 @@ class A8Client:
             report_detail_list,
             report_summary,
             save_as_draft,
+            collab_info,
         )
 
         # 4. 保存表单数据
@@ -497,12 +498,11 @@ class A8Client:
         }
 
     def _get_cap4_create_data(self, template_id: str, cookie: str) -> Optional[Dict]:
-        """获取 cap4 表单初始数据"""
+        """获取 cap4 表单初始数据（right_id 从 views[0] 动态获取，不再使用实例属性）"""
         url = f"{self.a8_url}/seeyon/rest/cap4/form/createOrEdit"
         params = {
             "_r": "v",
             "type": "create",
-            "rightId": self.right_id,
             "moduleId": template_id,
             "subState": "",
             "isSubFlow": "false",
@@ -515,7 +515,7 @@ class A8Client:
         }
         headers = {
             "Content-Type": "application/json",
-            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
         }
         response = self._request("POST", url, cookie, json=params, headers=headers)
         if response.status_code != 200:
@@ -542,6 +542,7 @@ class A8Client:
         report_detail_list: List[Dict],
         report_summary: str,
         save_as_draft: bool = False,
+        collab_info: Dict = None,
     ) -> Dict:
         """构建 cap4 保存实体"""
         # 从 create_res 中获取必要的数据
@@ -551,9 +552,10 @@ class A8Client:
         views_list = create_res.get("views", [])
 
         # 从 views 中获取正确的 rightId（第一个 view 的 rightId）
-        content_right_id = self.right_id
-        if views_list and isinstance(views_list, list):
-            content_right_id = views_list[0].get("rightId", self.right_id)
+        # 如果获取失败则使用空字符串，后续请求会使用正确的值
+        content_right_id = ""
+        if views_list and isinstance(views_list, list) and len(views_list) > 0:
+            content_right_id = views_list[0].get("rightId", "")
 
         # 生成 requestId
         request_id = str(uuid.uuid4()).replace("-", "")
@@ -561,8 +563,8 @@ class A8Client:
         # 获取 content.id 和 contentDataId（它们是两个不同的字段）
         content_id = content_data.get("id", "")
         content_data_id = content_data.get("contentDataId", "")
-        # 使用 content_data 中的 moduleId（和 templateId 不同）
-        module_id = content_data.get("moduleId", "") or template_id
+        # 使用 collab_info 中的 summary_id（与 Java line 719 一致，不区分 saveType）
+        module_id = collab_info.get("summary_id", "") if collab_info else ""
 
         # 构建 content
         content = {
@@ -571,7 +573,7 @@ class A8Client:
             "contentType": content_data.get("contentType", "20"),
             "moduleId": module_id,  # 使用实际的 moduleId
             "title": f"工时报告-{datetime.now().strftime('%Y-%m-%d')}",
-            "rightId": content_right_id,  # 使用 views 中的 rightId，而不是 self.right_id
+            "rightId": content_right_id,  # 从 views[0] 动态获取
             "viewId": view_info.get("viewId", "2347691809210188539"),
             "moduleType": "1",
             "isMerge": content_data.get("isMerge", "1"),
@@ -697,10 +699,16 @@ class A8Client:
         group_sort = 1
 
         for detail in report_detail_list:
-            activity_date = detail.get("activity_date", "") or datetime.now().strftime("%Y-%m-%d")
+            activity_date = detail.get("activity_date", "") or datetime.now().strftime(
+                "%Y-%m-%d"
+            )
             hours = detail.get("cost_hours", 0) or detail.get("cost_time", 0) or 8.0
-            description = detail.get("description", "") or detail.get("work_content", "") or ""
-            job_type = detail.get("job_type", "") or detail.get("work_category", "") or "开发"
+            description = (
+                detail.get("description", "") or detail.get("work_content", "") or ""
+            )
+            job_type = (
+                detail.get("job_type", "") or detail.get("work_category", "") or "开发"
+            )
 
             # 使用初始行的recordId，或者生成一个新的负数ID
             if initial_record_id and group_sort == 1:
@@ -736,13 +744,14 @@ class A8Client:
         return son_rows
 
     def _save_cap4_form(self, save_entity: Dict, cookie: str) -> Dict:
-        """保存 cap4 表单数据"""
+        """保存 cap4 表单数据（right_id 从 save_entity.content.rightId 获取）"""
         template_id = save_entity["content"].get("moduleTemplateId", "")
+        right_id = save_entity["content"].get("rightId", "")
 
         url = f"{self.a8_url}/seeyon/rest/cap4/form/saveOrUpdate"
         headers = {
             "Content-Type": "application/json;charset=UTF-8",
-            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
             "Origin": self.a8_url,
         }
 
@@ -768,7 +777,9 @@ class A8Client:
 
         # success != 1 表示失败（与 Java 逻辑一致）
         if success != 1:
-            error_msg = f"保存表单数据失败: success={success}, code={code}, message={message}"
+            error_msg = (
+                f"保存表单数据失败: success={success}, code={code}, message={message}"
+            )
             if code == "3003":
                 raise Exception(f"数据校验错误: {message}")
             elif code == "3006":
@@ -1360,11 +1371,12 @@ class A8Client:
     def _save_or_update(self, save_entity: Dict, cookie: str) -> Dict:
         """保存或更新表单数据（与 Java saveOrUpdate 一致）"""
         template_id = save_entity["content"].get("moduleTemplateId", "")
+        right_id = save_entity["content"].get("rightId", "")
 
-        # 与 Java line 351-352 一致：referer 中使用配置的 right_id
+        # referer 中使用 save_entity 中的 right_id
         referer = (
             f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html"
-            f"?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}"
+            f"?_r=v&type=create&rightId={right_id}&moduleId={template_id}"
             f"&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1"
         )
 

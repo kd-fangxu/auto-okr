@@ -31,8 +31,6 @@ class A8ConfigRequest(BaseModel):
     url: str = "http://pp.bosssoft.com.cn:28101"
     username: str
     password: str
-    template_id: str = "17753127188530"
-    right_id: str = "-1900397636481823472"
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
     browser_cookie: str = ""  # 浏览器cookie，用于绕过脚本登录限制
@@ -47,6 +45,7 @@ class A8TestRequest(BaseModel):
 class A8SubmitRequest(BaseModel):
     report_ids: List[int]  # 要提交的 report_id 列表
     summary: str  # 工时标题
+    template_id: str  # A8 模板 ID（用户提交时选择）
     category_map: Dict[str, str] = {}  # 工作分类到 A8 任务类型的映射
     confirmed: bool = False  # 是否已确认（校验警告时需要）
     save_draft: bool = False  # 是否存为草稿
@@ -77,15 +76,12 @@ class A8WorkHourItem(BaseModel):
 
 @router.get("/config")
 async def get_a8_config():
-    """获取 A8 配置（密码脱敏）"""
+    """获取 A8 配置"""
     config = await load_a8_config()
     if not config:
         return {"configured": False, "data": None}
 
-    # 脱敏
-    data = config.model_dump()
-    data["password"] = "********"
-    return {"configured": True, "data": data}
+    return {"configured": True, "data": config.model_dump()}
 
 
 @router.post("/config")
@@ -361,8 +357,8 @@ async def submit_a8_report(request: A8SubmitRequest):
     if not config or not config.username:
         raise HTTPException(status_code=400, detail="请先配置 A8 用户名和密码")
 
-    if not config.template_id:
-        raise HTTPException(status_code=400, detail="请先配置 A8 模板 ID")
+    if not request.template_id:
+        raise HTTPException(status_code=400, detail="请选择 A8 模板")
 
     # 获取报告数据
     report_details = await _get_report_details(request.report_ids)
@@ -379,7 +375,6 @@ async def submit_a8_report(request: A8SubmitRequest):
     try:
         client = A8Client(
             a8_url=config.url,
-            right_id=config.right_id,
             auto_ignore_push_warning=config.auto_ignore_push_warning,
         )
 
@@ -387,7 +382,7 @@ async def submit_a8_report(request: A8SubmitRequest):
         result = client.send_report_cap4(
             username=config.username,
             password=config.password,
-            template_id=config.template_id,
+            template_id=request.template_id,
             report_detail_list=submit_details,
             report_summary=request.summary,
             category_map=request.category_map,

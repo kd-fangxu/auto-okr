@@ -4,7 +4,6 @@ export interface A8Config {
   url?: string
   username?: string
   password?: string
-  template_id?: string
   auto_approve?: boolean
   auto_ignore_push_warning?: boolean
 }
@@ -84,6 +83,7 @@ export const a8Api = {
   submitReport(data: {
     report_ids: number[]
     summary: string
+    template_id: string
     category_map: Record<string, string>
     confirmed?: boolean
   }) {
@@ -98,6 +98,7 @@ export const a8Api = {
   saveDraft(data: {
     report_ids: number[]
     summary: string
+    template_id: string
     category_map: Record<string, string>
   }) {
     return api.post<{ success: boolean; message: string }>("/a8/save-draft", data)

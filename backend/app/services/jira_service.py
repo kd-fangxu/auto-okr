@@ -174,14 +174,14 @@ def get_queries() -> list[dict]:
 
 
 async def get_config_masked() -> Optional[dict]:
-    """获取脱敏后的配置"""
+    """获取配置"""
     config = await load_config()
     if not config:
         return None
     return {
         "url": config.get("url", ""),
         "username": config.get("username", ""),
-        "password": "***" if config.get("password") else "",
+        "password": config.get("password", ""),
     }
 
 
