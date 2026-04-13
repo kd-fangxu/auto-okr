@@ -57,29 +57,72 @@ class A8LoginUtils:
     _v8_context: Optional[Any] = None
 
     @classmethod
-    def _get_crypto_js(cls) -> str:
+    def _fetch_crypto_js(cls, url: str) -> str:
+        response = requests.get(url, timeout=20)
+        response.raise_for_status()
+        text = response.text or ""
+        if "CryptoJS" not in text:
+            raise Exception("crypto.js 内容异常，未找到 CryptoJS")
+        return text
+
+    @classmethod
+    def _get_crypto_js(cls, force_refresh: bool = False) -> str:
         """获取 crypto.js 内容（类级别缓存）"""
-        if cls._crypto_js is None:
-            crypto_url = "http://pp.bosssoft.com.cn:28101/seeyon/common/js/crypto.js?V=V8_1SP2_230116_1705096"
-            cls._crypto_js = requests.get(crypto_url).text
-        return cls._crypto_js
+        if not force_refresh and cls._crypto_js and "CryptoJS" in cls._crypto_js:
+            return cls._crypto_js
+
+        a8_url = cls._cache.get("a8_url", A8_URL).rstrip("/")
+        crypto_urls = [
+            f"{a8_url}/seeyon/common/js/crypto.js",
+            f"{a8_url}/seeyon/common/js/crypto.js?V=V8_1SP2_230116_1705096",
+            "http://pp.bosssoft.com.cn:28101/seeyon/common/js/crypto.js?V=V8_1SP2_230116_1705096",
+        ]
+
+        last_error = None
+        for crypto_url in crypto_urls:
+            try:
+                cls._crypto_js = cls._fetch_crypto_js(crypto_url)
+                return cls._crypto_js
+            except Exception as e:
+                last_error = e
+                continue
+
+        raise Exception(f"加载 crypto.js 失败: {last_error}")
 
     @classmethod
     def _get_v8_context(cls):
         """获取 MiniRacer V8 上下文（类级别缓存，和 Java V8 引擎行为一致）"""
-        if cls._v8_context is None:
-            from py_mini_racer import py_mini_racer
+        if cls._v8_context is not None:
+            try:
+                if cls._v8_context.eval("typeof CryptoJS") == "object":
+                    return cls._v8_context
+            except Exception:
+                pass
+            cls._v8_context = None
 
-            crypto_js = cls._get_crypto_js()
-            ctx = py_mini_racer.MiniRacer()
-            ctx.eval(crypto_js)
-            ctx.eval("""
+        from py_mini_racer import py_mini_racer
+
+        last_error = None
+        for force_refresh in (False, True):
+            try:
+                crypto_js = cls._get_crypto_js(force_refresh=force_refresh)
+                ctx = py_mini_racer.MiniRacer()
+                ctx.eval(crypto_js)
+                if ctx.eval("typeof CryptoJS") != "object":
+                    raise Exception("crypto.js 加载后未定义 CryptoJS")
+                ctx.eval("""
 function encryptPassword(oPwd, _SecuritySeed) {
     return CryptoJS.DES.encrypt(CryptoJS.enc.Utf8.parse(oPwd), _SecuritySeed).toString();
 }
 """)
-            cls._v8_context = ctx
-        return cls._v8_context
+                cls._v8_context = ctx
+                return cls._v8_context
+            except Exception as e:
+                last_error = e
+                cls._v8_context = None
+                continue
+
+        raise Exception(f"初始化加密引擎失败: {last_error}")
 
     @classmethod
     def _encrypt_password(cls, password: str, security_seed: str) -> str:
@@ -192,26 +235,30 @@ function encryptPassword(oPwd, _SecuritySeed) {
         return new_cookie
 
     @classmethod
-    def login_with_cache(cls, username: str, password: str) -> str:
+    def login_with_cache(cls, username: str, password: str, force_refresh: bool = False) -> str:
         """
         带缓存的登录，避免频繁请求
+        force_refresh: True 时强制重新登录获取最新 cookie
         """
         cache_key = f"{username}"
         print(
-            f"DEBUG login_with_cache: username={username}, cache_keys={list(cls._cache.keys())}"
+            f"DEBUG login_with_cache: username={username}, force_refresh={force_refresh}, cache_keys={list(cls._cache.keys())}"
         )
 
-        # 检查缓存是否有效（1小时过期）
-        if cache_key in cls._cache:
-            print(f"DEBUG: found cache for {username}")
-            cached = cls._cache[cache_key]
-            if time.time() - cached.get("timestamp", 0) < 3600:
-                # 验证 Cookie 是否仍然有效
-                if cls._validate_cookie(cached.get("cookie"), username):
-                    logger.info("使用缓存的 A8 Cookie")
-                    return cached["cookie"]
+        # 强制刷新时跳过缓存检查
+        if not force_refresh:
+            # 检查缓存是否有效（1小时过期）
+            if cache_key in cls._cache:
+                print(f"DEBUG: found cache for {username}")
+                cached = cls._cache[cache_key]
+                if time.time() - cached.get("timestamp", 0) < 3600:
+                    # 验证 Cookie 是否仍然有效
+                    if cls._validate_cookie(cached.get("cookie"), username):
+                        logger.info("使用缓存的 A8 Cookie")
+                        return cached["cookie"]
 
         # 重新登录
+        print(f"DEBUG: 强制重新登录获取最新 cookie")
         cookie = cls.login(username, password)
         cls._cache[cache_key] = {
             "cookie": cookie,
@@ -307,6 +354,133 @@ class A8TodoUtils:
             return []
 
     @classmethod
+    def get_user_pending_list(
+        cls, cookie: str, page: int = 1, size: int = 500
+    ) -> List[Dict]:
+        url = f"{cls._a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager"
+        arguments = json.dumps([{"page": page, "size": size}, {}], ensure_ascii=False)
+        form_data = (
+            "managerMethod=getPendingList&arguments="
+            + urllib.parse.quote(arguments, safe="")
+        )
+        headers = {
+            "Cookie": cookie,
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        response = requests.post(url, data=form_data, headers=headers, timeout=15)
+        if response.status_code != 200:
+            return []
+        try:
+            payload = response.json()
+        except Exception:
+            return []
+
+        data = payload.get("data", [])
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            nested = data.get("data", [])
+            if isinstance(nested, list):
+                return nested
+        return []
+
+    @classmethod
+    def get_user_pending_affair_ext_list(cls, cookie: str) -> List[Dict]:
+        url = (
+            f"{cls._a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=pendingAffairExt&rnd=1"
+        )
+        headers = {"Cookie": cookie}
+        response = requests.post(url, headers=headers, timeout=15)
+        if response.status_code != 200:
+            return []
+        try:
+            payload = response.json()
+            data = payload.get("data", [])
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    @classmethod
+    def get_user_wait_send_list(
+        cls, cookie: str, page: int = 1, size: int = 200
+    ) -> List[Dict]:
+        list_wait_send_referer = (
+            f"{cls._a8_url}/seeyon/collaboration/collaboration.do"
+            "?method=listWaitSend&portalId=9095171311972992494&_resourceCode=F01_listWaitSend"
+        )
+        preload_url = (
+            f"{cls._a8_url}/seeyon/portal/sections/tpl/"
+            "tpl-vReportResultQueryTemplete.html?V=V8_1SP2_230116_17050914?a=1"
+        )
+        preload_headers = {
+            "Cookie": cookie,
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": f"{cls._a8_url}/seeyon/main.do?method=main",
+        }
+        try:
+            requests.get(preload_url, headers=preload_headers, timeout=15)
+        except Exception:
+            pass
+
+        try:
+            requests.get(
+                f"{cls._a8_url}/seeyon/ajax.do?managerName=colManager&_={int(time.time() * 1000)}",
+                headers={
+                    "Cookie": cookie,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": list_wait_send_referer,
+                },
+                timeout=15,
+            )
+        except Exception:
+            pass
+
+        url = f"{cls._a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager"
+        query_payload = [
+            {"page": page, "size": size},
+            {
+                "subject": "",
+                "importantLevel": "",
+                "createDate": "",
+                "deduplication": "false",
+                "aiProcessing": "false",
+                "subState": "",
+            },
+        ]
+        form_data = (
+            "managerMethod=getWaitSendList&arguments="
+            + urllib.parse.quote(
+                json.dumps(query_payload, ensure_ascii=False), safe=""
+            )
+        )
+        headers = {
+            "Cookie": cookie,
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "RequestType": "AJAX",
+            "Origin": cls._a8_url,
+            "Referer": list_wait_send_referer,
+        }
+        response = requests.post(url, data=form_data, headers=headers, timeout=15)
+        if response.status_code != 200:
+            return []
+        text = response.text or ""
+        if "__LOGOUT" in text:
+            return []
+        try:
+            payload = response.json()
+        except Exception:
+            return []
+
+        data = payload.get("data", [])
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            nested = data.get("data", [])
+            if isinstance(nested, list):
+                return nested
+        return []
+
+    @classmethod
     def batch_approval(cls, todo_list: List[Dict], cookie: str):
         """批量审批待办"""
         url = f"{cls._a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=pendingAffairExt&rnd=1"
@@ -345,6 +519,7 @@ class A8Client:
         self.a8_url = a8_url
         self.auto_ignore_push_warning = auto_ignore_push_warning
         self.session = requests.Session()
+        self._session_cookie_seed = ""
         self.session.headers.update(
             {
                 "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
@@ -355,9 +530,12 @@ class A8Client:
         A8LoginUtils.set_a8_url(a8_url)
         A8TodoUtils.set_a8_url(a8_url)
 
-    def _login(self, username: str, password: str) -> str:
+    def _login(self, username: str, password: str, force_refresh: bool = False) -> str:
         """登录并返回 Cookie"""
-        cookie = A8LoginUtils.login_with_cache(username, password)
+        print(f"  用户名: {username}")
+        print(f"  force_refresh: {force_refresh}")
+        cookie = A8LoginUtils.login_with_cache(username, password, force_refresh=force_refresh)
+        print(f"  Cookie: {cookie[:50]}... (长度: {len(cookie)})")
         return cookie
 
     def _request(
@@ -365,8 +543,119 @@ class A8Client:
     ) -> requests.Response:
         """发送 HTTP 请求"""
         headers = kwargs.pop("headers", {})
-        headers["Cookie"] = cookie
+        if cookie and cookie != self._session_cookie_seed:
+            host = urllib.parse.urlparse(self.a8_url).hostname or ""
+            for item in cookie.split(";"):
+                part = item.strip()
+                if not part or "=" not in part:
+                    continue
+                k, v = part.split("=", 1)
+                self.session.cookies.set(k.strip(), v.strip(), domain=host)
+            self._session_cookie_seed = cookie
         return self.session.request(method, url, headers=headers, **kwargs)
+
+    def _init_portal_context(self, cookie: str) -> None:
+        try:
+            self._request(
+                "GET",
+                f"{self.a8_url}/seeyon/main.do?method=main",
+                cookie,
+                headers={"Referer": f"{self.a8_url}/seeyon/main.do?method=main"},
+                timeout=15,
+            )
+        except Exception:
+            pass
+
+    def verify_draft_visible(
+        self,
+        username: str,
+        password: str,
+        content_id: str = "",
+        content_data_id: str = "",
+        template_id: str = "",
+        summary: str = "",
+        browser_cookie: str = "",
+        max_pages: int = 5,
+    ) -> Dict[str, Any]:
+        if browser_cookie:
+            cookie = browser_cookie
+        else:
+            cookie = self._login(username, password, force_refresh=True)
+        self._init_portal_context(cookie)
+
+        max_pages = max(1, min(max_pages, 20))
+        candidates: List[Dict[str, Any]] = []
+        wait_send_count = 0
+        for page in range(1, max_pages + 1):
+            page_items = A8TodoUtils.get_user_wait_send_list(cookie, page=page, size=200)
+            if not page_items:
+                break
+            candidates.extend(page_items)
+            wait_send_count += len(page_items)
+            if len(page_items) < 200:
+                break
+        col_manager_count = 0
+        for page in range(1, max_pages + 1):
+            page_items = A8TodoUtils.get_user_pending_list(cookie, page=page, size=500)
+            if not page_items:
+                break
+            candidates.extend(page_items)
+            col_manager_count += len(page_items)
+            if len(page_items) < 500:
+                break
+        ext_items = A8TodoUtils.get_user_pending_affair_ext_list(cookie)
+        ext_count = len(ext_items)
+        if ext_items:
+            candidates.extend(ext_items)
+
+        id_set = {str(x) for x in [content_id, content_data_id] if x}
+        template_id = (template_id or "").strip()
+        summary = (summary or "").strip()
+
+        def _match(item: Dict[str, Any]) -> bool:
+            item_id_values = {
+                str(item.get("summaryId", "")),
+                str(item.get("fromId", "")),
+                str(item.get("backFromId", "")),
+                str(item.get("formRecordid", "")),
+                str(item.get("id", "")),
+            }
+            id_hit = bool(id_set and (item_id_values & id_set))
+            item_template_id = str(item.get("templeteId", "")).strip()
+            template_hit = (
+                not template_id
+                or not item_template_id
+                or item_template_id == template_id
+            )
+            subject = str(item.get("subject", "") or "")
+            summary_hit = not summary or (summary in subject)
+            if id_hit:
+                return True
+            return summary_hit and template_hit
+
+        matched = [item for item in candidates if _match(item)]
+        candidate_preview = [
+            {
+                "id": str(item.get("id", "")),
+                "summaryId": str(item.get("summaryId", "")),
+                "fromId": str(item.get("fromId", "")),
+                "backFromId": str(item.get("backFromId", "")),
+                "formRecordid": str(item.get("formRecordid", "")),
+                "templeteId": str(item.get("templeteId", "")),
+                "subject": str(item.get("subject", "")),
+            }
+            for item in candidates[:5]
+        ]
+        return {
+            "visible": len(matched) > 0,
+            "matched_count": len(matched),
+            "candidate_count": len(candidates),
+            "wait_send_count": wait_send_count,
+            "col_manager_count": col_manager_count,
+            "pending_affair_ext_count": ext_count,
+            "candidate_preview": candidate_preview,
+            "matched_items": matched[:20],
+        }
 
     def get_user_template_list(
         self, username: str, password: str
@@ -452,19 +741,51 @@ class A8Client:
         # 优先使用用户提供的浏览器cookie，绕过脚本登录限制
         if browser_cookie:
             cookie = browser_cookie
-            print("DEBUG: 使用用户提供的浏览器cookie")
+            print("\n" + "="*80)
+            print("【A8提交流程】使用用户提供的浏览器cookie")
+            print("="*80)
         else:
-            cookie = self._login(username, password)
+            print("\n" + "="*80)
+            print("【A8提交流程】步骤0: 强制重新登录 A8")
+            print("="*80)
+            cookie = self._login(username, password, force_refresh=True)
+        self._init_portal_context(cookie)
 
-        # 1. 获取 CollaborationInfo（与 Java line 144 一致）
+        print("\n" + "-"*80)
+        print("【步骤1】获取 CollaborationInfo")
+        print(f"  URL: {self.a8_url}/seeyon/collaboration/collaboration.do")
+        print(f"  Query: method=newColl&from=templateNewColl&templateId={template_id}")
+        print(f"  Cookie: {cookie[:50]}...")
         collab_info = self._get_collaboration_info(template_id, cookie)
+        print(f"  collab_info 完整内容: {json.dumps(collab_info, ensure_ascii=False)}")
+        print(f"  返回: summary_id={collab_info.get('summary_id')}")
+        print(f"        form_record_id={collab_info.get('form_record_id')}")
+        print(f"        form_app_id={collab_info.get('form_app_id')}")
+        print(f"        body_type={collab_info.get('body_type')}")
+        print("-"*80)
 
-        # 2. 获取初始表单数据 (createOrEdit)
+        print("\n" + "-"*80)
+        print("【步骤2】获取 Cap4 表单初始数据 (createOrEdit)")
+        print(f"  URL: {self.a8_url}/seeyon/rest/cap4/form/createOrEdit")
+        print(f"  rightId: 2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454 (硬编码)")
+        print(f"  moduleId: {template_id} (用户选择)")
         create_res = self._get_cap4_create_data(template_id, cookie)
-        if not create_res:
+        if create_res:
+            content = create_res.get('content', {})
+            views = create_res.get('views', [{}])
+            print(f"  返回: content.id={content.get('id')}")
+            print(f"        content.contentDataId={content.get('contentDataId')}")
+            print(f"        views[0].rightId={views[0].get('rightId') if views else 'N/A'}")
+        else:
             raise Exception("获取 cap4 表单数据失败")
+        print("-"*80)
 
-        # 3. 构建保存实体
+        print("\n" + "-"*80)
+        print("【步骤3】构建 saveEntity")
+        print(f"  template_id: {template_id}")
+        print(f"  report_summary: {report_summary}")
+        print(f"  save_as_draft: {save_as_draft}")
+        print(f"  工时条目数: {len(report_detail_list)}")
         save_entity = self._build_cap4_save_entity(
             create_res,
             template_id,
@@ -474,35 +795,85 @@ class A8Client:
             save_as_draft,
             collab_info,
         )
+        print(f"  构建完成: moduleId={save_entity.get('content', {}).get('moduleId')}")
+        print("-"*80)
 
-        # 4. 保存表单数据
+        print("\n" + "-"*80)
+        print("【步骤4】检查事务并加锁 (checkAffairAndLock4NewColJson)")
+        print(f"  URL: {self.a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager")
+        print(f"  managerMethod: checkAffairAndLock4NewColJson")
+        print(f"  arguments: [\"{collab_info.get('summary_id')}\", \"false\"]")
+        self._check_affair_and_lock(collab_info, cookie)
+        print("  返回: 加锁成功")
+        print("-"*80)
+
+        print("\n" + "-"*80)
+        print("【步骤5】保存表单数据 (saveOrUpdate)")
+        print(f"  URL: {self.a8_url}/seeyon/rest/cap4/form/saveOrUpdate")
+        print(f"  Referer: {self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create...")
+        if save_as_draft:
+            save_entity["content"]["saveType"] = "5"
+            save_entity["content"]["optType"] = "saveAs"
+            save_entity["content"]["needCheckRule"] = "0"
+        else:
+            save_entity["content"]["saveType"] = "1"
+            save_entity["content"]["optType"] = ""
+            save_entity["content"]["needCheckRule"] = "1"
         save_result = self._save_cap4_form(save_entity, cookie)
+        print(f"  save_result 完整结构: {json.dumps(save_result, ensure_ascii=False)[:800]}")
+        if save_result:
+            print(f"  save_result.content: {json.dumps(save_result.get('content', {}), ensure_ascii=False)[:500]}")
+        print("-"*80)
 
-        # 5. 提交表单数据（与 Java line 159 submitFormData 一致）
-        self._submit_form_data(collab_info, save_entity, save_result, cookie)
+        print("\n" + "-"*80)
+        print("【步骤6】提交协同表单")
+        submit_meta = self._submit_form_data(collab_info, save_entity, save_result, cookie)
+        print("  返回: 提交成功")
+        print("-"*80)
 
-        # 从 save_result.content 中获取 id（id 在 content 对象内部）
         content_id = None
+        content_data_id = None
         if isinstance(save_result, dict):
             content_obj = save_result.get("content", {})
             if isinstance(content_obj, dict):
                 content_id = content_obj.get("id")
+                content_data_id = content_obj.get("contentDataId")
+        summary_id = submit_meta.get("summary_id") if isinstance(submit_meta, dict) else None
+
+        print("\n" + "="*80)
+        if save_as_draft:
+            print("【A8保存待发完成】")
+        else:
+            print("【A8正式提交完成】")
+        print(f"  content_id: {content_id}")
+        print(f"  content_data_id: {content_data_id}")
+        if save_as_draft:
+            print("  用户可在 A8 系统【待发】中查看并手动发送")
+        else:
+            print("  用户可在 A8 系统中查看已发起流程")
+        print("="*80 + "\n")
 
         return {
             "success": True,
-            "message": "工时报告提交成功",
+            "message": "工时报告已保存到待发，请在 A8 系统【待发】中查看并手动发送"
+            if save_as_draft
+            else "工时报告已正式提交，请在 A8 系统中查看流程",
             "data": {
                 "content_id": content_id,
-                "content_data_id": save_result.get("contentDataId"),
+                "content_data_id": content_data_id,
+                "summary_id": summary_id,
             },
         }
 
     def _get_cap4_create_data(self, template_id: str, cookie: str) -> Optional[Dict]:
-        """获取 cap4 表单初始数据（right_id 从 views[0] 动态获取，不再使用实例属性）"""
+        """获取 cap4 表单初始数据（与 Java getCreateDetailByTemplateId 一致）"""
+        # 与 Java line 648-659 一致
+        A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
         url = f"{self.a8_url}/seeyon/rest/cap4/form/createOrEdit"
         params = {
             "_r": "v",
             "type": "create",
+            "rightId": A8_RIGHT_ID,  # 硬编码，与 Java 一致
             "moduleId": template_id,
             "subState": "",
             "isSubFlow": "false",
@@ -513,25 +884,35 @@ class A8Client:
             "operateType": "0",
             "forceDb": True,
         }
+        # Referer 中也需要包含 rightId，与 Java 一致
         headers = {
             "Content-Type": "application/json",
-            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={A8_RIGHT_ID}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
         }
         response = self._request("POST", url, cookie, json=params, headers=headers)
         if response.status_code != 200:
+            print(f"  错误: HTTP {response.status_code}")
             return None
         try:
             res_json = response.json()
-            # 外层code为0表示成功，内层data.code为"200"表示业务成功
-            if res_json.get("code") == 0 or res_json.get("code") == "0":
-                inner_data = res_json.get("data", {})
-                if isinstance(inner_data, dict) and inner_data.get("code") == "200":
-                    return inner_data.get("data", {})
-                elif isinstance(inner_data, dict):
-                    return inner_data
-                return inner_data
-        except Exception:
-            pass
+            # 处理响应格式:
+            # {"code": 0, "data": {"success": 1, "code": "200", "message": "操作成功!", "data": {...}}}
+            # 真正的数据在 res_json.get("data", {}).get("data", {})
+            data_obj = res_json.get("data", {})
+            if data_obj.get("success") == 1 and data_obj.get("code") == "200":
+                # 成功返回，实际数据在 data_obj.get("data", {})
+                print(f"  响应: success={data_obj.get('success')}, code={data_obj.get('code')}, message={data_obj.get('message')}")
+                result_data = data_obj.get("data", {})
+                print(f"  createOrEdit 返回完整数据: {json.dumps(result_data, ensure_ascii=False)[:1500]}")
+                return result_data
+            elif data_obj.get("success") == 3:
+                # 失败情况
+                print(f"  错误: success={data_obj.get('success')}, code={data_obj.get('code')}, message={data_obj.get('message')}")
+                raise Exception(f"获取 cap4 表单数据失败: {data_obj.get('message', '未知错误')}")
+        except Exception as e:
+            if "获取 cap4 表单数据失败" in str(e):
+                raise
+            print(f"DEBUG _get_cap4_create_data parse error: {e}")
         return None
 
     def _build_cap4_save_entity(
@@ -552,10 +933,26 @@ class A8Client:
         views_list = create_res.get("views", [])
 
         # 从 views 中获取正确的 rightId（第一个 view 的 rightId）
-        # 如果获取失败则使用空字符串，后续请求会使用正确的值
-        content_right_id = ""
+        # 如果获取失败则使用硬编码的值（与 Java A8_RIGHT_ID 一致）
+        A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
+        referer_right_id = (
+            (collab_info or {}).get("colMainData", {}).get("formViewOperation", "")
+            if isinstance(collab_info, dict)
+            else ""
+        ) or A8_RIGHT_ID
         if views_list and isinstance(views_list, list) and len(views_list) > 0:
-            content_right_id = views_list[0].get("rightId", "")
+            view_right = views_list[0].get("rightId", "") or ""
+            if "." in view_right and "_" in view_right:
+                referer_right_id = view_right
+        content_right_id = content_data.get("rightId", "")
+        if not content_right_id:
+            try:
+                if "." in referer_right_id and "_" in referer_right_id:
+                    content_right_id = referer_right_id.split(".", 1)[1].split("_", 1)[0]
+            except Exception:
+                pass
+        if not content_right_id:
+            content_right_id = referer_right_id
 
         # 生成 requestId
         request_id = str(uuid.uuid4()).replace("-", "")
@@ -565,6 +962,11 @@ class A8Client:
         content_data_id = content_data.get("contentDataId", "")
         # 使用 collab_info 中的 summary_id（与 Java line 719 一致，不区分 saveType）
         module_id = collab_info.get("summary_id", "") if collab_info else ""
+        collab_subject = ""
+        if isinstance(collab_info, dict):
+            collab_subject = (
+                collab_info.get("colMainData", {}).get("subject", "") or ""
+            )
 
         # 构建 content
         content = {
@@ -572,16 +974,16 @@ class A8Client:
             "contentTemplateId": content_data.get("contentTemplateId", ""),
             "contentType": content_data.get("contentType", "20"),
             "moduleId": module_id,  # 使用实际的 moduleId
-            "title": f"工时报告-{datetime.now().strftime('%Y-%m-%d')}",
-            "rightId": content_right_id,  # 从 views[0] 动态获取
+            "title": collab_subject or f"工时报告-{datetime.now().strftime('%Y-%m-%d')}",
+            "rightId": content_right_id,  # 与浏览器请求保持一致：短 rightId
             "viewId": view_info.get("viewId", "2347691809210188539"),
             "moduleType": "1",
-            "isMerge": content_data.get("isMerge", "1"),
+            "isMerge": "1",
             # 保存为草稿时，不检查规则（与 Java line 701 一致）
             "needCheckRule": "0" if save_as_draft else "1",
             "needDataUnique": "1",
             "needAutoCollect": "1",
-            "needSn": content_data.get("needSn", "0"),
+            "needSn": "0",
             "needCheckCustom": "1",
             "allowQRScan": False,
             "barCode": False,
@@ -615,6 +1017,7 @@ class A8Client:
             "formmain_0471": form_data,
             "formson_0472": son_data,  # 任务进度子表
             "pageInfo": {"formson_0472": {"size": 20, "page": 1}},  # 分页信息
+            "__right_id_for_referer": referer_right_id,
         }
 
         return save_entity
@@ -747,21 +1150,28 @@ class A8Client:
         """保存 cap4 表单数据（right_id 从 save_entity.content.rightId 获取）"""
         template_id = save_entity["content"].get("moduleTemplateId", "")
         right_id = save_entity["content"].get("rightId", "")
+        referer_right_id = save_entity.get("__right_id_for_referer", right_id)
 
         url = f"{self.a8_url}/seeyon/rest/cap4/form/saveOrUpdate"
         headers = {
             "Content-Type": "application/json;charset=UTF-8",
-            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en,zh-CN;q=0.9,zh;q=0.8",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={referer_right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
             "Origin": self.a8_url,
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            "Cookie": cookie,
         }
+        save_payload = {k: v for k, v in save_entity.items() if not str(k).startswith("__")}
 
-        response = self._request("POST", url, cookie, json=save_entity, headers=headers)
+        response = self._request("POST", url, cookie, json=save_payload, headers=headers)
 
         if response.status_code != 200:
             raise Exception(f"保存表单数据失败: HTTP {response.status_code}")
 
         result = response.json()
-        print(f"DEBUG save_cap4_form response: {result}")
+        print(f"  请求: rightId={right_id}, templateId={template_id}")
+        print(f"  请求体: {json.dumps(save_payload, ensure_ascii=False)}")
         data = result.get("data", {})
         success = data.get("success", 0)
         code = data.get("code", "")
@@ -861,9 +1271,8 @@ class A8Client:
     def _get_collaboration_info(self, template_id: str, cookie: str) -> Dict:
         """获取协同信息（与 Java getCollaborationInfo 一致）"""
         # 与 Java line 411 一致：系统模板使用 bizconfig，自定义模板使用 templateNewColl
-        from_type = (
-            "bizconfig" if template_id == A8_SYSTEM_TEMPLATE_ID else "templateNewColl"
-        )
+        # 由于模板 ID 现在动态获取，统一使用 templateNewColl（用户选择的都是自定义模板）
+        from_type = "templateNewColl"
         url = f"{self.a8_url}/seeyon/collaboration/collaboration.do?method=newColl&from={from_type}&templateId={template_id}"
         response = self._request("GET", url, cookie)
         html = response.text
@@ -1355,9 +1764,19 @@ class A8Client:
         """检查事务并加锁（与 Java checkAffairAndLock4NewColJson 一致）"""
         import secrets
 
-        url = f"{self.a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager&rnd={abs(int.from_bytes(secrets.token_bytes(4), 'big', signed=True))}"
-        arguments = json.dumps([collab_info.get("summary_id", ""), "false"])
-        data = f"managerMethod=checkAffairAndLock4NewColJson&arguments={urllib.parse.quote(arguments)}"
+        rnd = abs(int.from_bytes(secrets.token_bytes(4), 'big', signed=True))
+        url = f"{self.a8_url}/seeyon/ajax.do?method=ajaxAction&managerName=colManager&rnd={rnd}"
+        arguments = json.dumps(
+            [collab_info.get("summary_id", ""), "false"],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        data = (
+            "managerMethod=checkAffairAndLock4NewColJson&arguments="
+            + urllib.parse.quote_plus(arguments, safe="")
+        )
+
+        print(f"  请求体: managerMethod=checkAffairAndLock4NewColJson&arguments={arguments}")
 
         response = self._request(
             "POST",
@@ -1366,6 +1785,13 @@ class A8Client:
             data=data,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
+
+        print(f"  响应: status={response.status_code}, text={response.text[:100] if response.text else 'empty'}")
+
+        # 与 Java line 516-518 一致：检查状态码
+        if not response.status_code or response.status_code >= 400:
+            raise Exception(f"checkAffairAndLock4NewColJson 请求失败，状态码：{response.status_code}")
+
         return response
 
     def _save_or_update(self, save_entity: Dict, cookie: str) -> Dict:
@@ -1425,13 +1851,83 @@ class A8Client:
 
         return data.get("content", {})
 
+    def _load_savedraft_template_payload(self) -> Optional[Dict[str, Any]]:
+        root = Path(__file__).resolve().parents[3]
+        candidates = [root / "doc" / "提交记录" / "log.md"]
+        candidates.extend(root.glob("doc/**/log.md"))
+        seen = set()
+        for path in candidates:
+            if path in seen or not path.exists():
+                continue
+            seen.add(path)
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                match = re.search(r"CSRFTOKEN=&_json_params=([^']+)'", text)
+                if not match:
+                    continue
+                return json.loads(urllib.parse.unquote_plus(match.group(1)))
+            except Exception:
+                continue
+        return None
+
+    def _build_savedraft_payload_from_template(
+        self,
+        template_payload: Dict[str, Any],
+        collab_info: Dict,
+        save_entity: Dict,
+        save_result: Dict,
+        dead_line_date_time: str,
+    ) -> Dict[str, Any]:
+        payload = json.loads(json.dumps(template_payload, ensure_ascii=False))
+        content = save_entity.get("content", {})
+        save_content = save_result.get("content", {}) if isinstance(save_result, dict) else {}
+        save_id = save_content.get("id", "") if isinstance(save_content, dict) else ""
+        summary_id = collab_info.get("summary_id", "")
+        collab_col_main = collab_info.get("colMainData", {})
+        workflow_definition = collab_info.get("workflow_definition", {})
+
+        payload["workflow_definition"] = workflow_definition.copy() if isinstance(workflow_definition, dict) else {}
+        payload["workflow_definition"]["toReGo"] = ""
+        payload["workflow_definition"]["workflow_last_input"] = ""
+        payload["workflow_definition"]["workflow_node_condition_input"] = ""
+        payload["assDocDomain"] = collab_info.get("assDocDomain", [])
+        payload["attFileDomain"] = collab_info.get("attFileDomain", [])
+
+        col_main = payload.get("colMainData", {})
+        col_main["id"] = summary_id
+        col_main["curTemId"] = content.get("moduleTemplateId", "")
+        col_main["formRecordid"] = content.get("contentDataId", "")
+        col_main["contentSaveId"] = save_id
+        col_main["contentDataId"] = content.get("contentDataId", "")
+        col_main["contentTemplateId"] = content.get("contentTemplateId", "")
+        col_main["contentRightId"] = content.get("rightId", "")
+        col_main["contentZWID"] = save_id
+        col_main["saveAsFlag"] = "saveAsDraft"
+        col_main["bodyType"] = collab_info.get("body_type", col_main.get("bodyType", ""))
+        col_main["formViewOperation"] = collab_col_main.get(
+            "formViewOperation", col_main.get("formViewOperation", "")
+        )
+        col_main["createDate"] = collab_col_main.get("createDate", col_main.get("createDate", ""))
+        col_main["deadLineDateTimeHidden"] = collab_col_main.get(
+            "deadLineDateTimeHidden", col_main.get("deadLineDateTimeHidden", "")
+        )
+        if dead_line_date_time:
+            col_main["deadLineDateTime"] = dead_line_date_time
+        payload["colMainData"] = col_main
+
+        comment_deal = payload.get("comment_deal", {})
+        comment_deal["moduleId"] = summary_id
+        comment_deal["content_coll"] = ""
+        payload["comment_deal"] = comment_deal
+        return payload
+
     def _submit_form_data(
         self,
         collab_info: Dict,
         save_entity: Dict,
         save_result: Dict,
         cookie: str,
-    ):
+    ) -> Dict[str, Any]:
         """提交表单数据（与 Java submitFormData 一致）"""
         workflow_def = collab_info.get("workflow_definition", {}).copy()
         col_main_data = collab_info.get("colMainData", {}).copy()
@@ -1444,24 +1940,14 @@ class A8Client:
         comment_deal["moduleId"] = summary_id
         comment_deal["content_coll"] = ""
 
-        # 注意：save_result 是 _save_or_update 返回的 content 对象（已经提取了嵌套的 content）
-        # save_result 顶层就有 id，不需要再从 save_result.content 中获取
+        save_content = save_result.get("content", {})
+        save_id = save_content.get("id", "") if isinstance(save_content, dict) else ""
         col_main_data["formRecordid"] = content.get("contentDataId", "")
-        col_main_data["contentSaveId"] = save_result.get("id", "")
+        col_main_data["contentSaveId"] = save_id
         col_main_data["contentDataId"] = content.get("contentDataId", "")
         col_main_data["contentTemplateId"] = content.get("contentTemplateId", "")
         col_main_data["contentRightId"] = content.get("rightId", "")
-        col_main_data["contentZWID"] = save_result.get("id", "")
-
-        # 与 Java line 273 一致：设置 deadLineDateTime 为下周周一
-        from datetime import timedelta
-
-        now = datetime.now()
-        days_until_monday = (7 - now.weekday()) % 7
-        if days_until_monday == 0:
-            days_until_monday = 7
-        next_monday = now.date() + timedelta(days=days_until_monday)
-        col_main_data["deadLineDateTime"] = next_monday.strftime("%Y-%m-%d 00:00")
+        col_main_data["contentZWID"] = save_id
 
         col_main_data["bodyType"] = collab_info.get("body_type", "")
 
@@ -1500,20 +1986,28 @@ class A8Client:
         col_main_data["canTrackWorkFlow"] = "0"
 
         # 草稿判断（与 Java line 313 一致：saveType="5" AND optType="saveAs"）
-        save_type = content.get("SaveType", "1")
-        opt_type = content.get("OptType", "")
+        save_type = content.get("saveType", "1")
+        opt_type = content.get("optType", "")
         save_as_draft = save_type == "5" and opt_type == "saveAs"
 
         method = "send"
         if save_as_draft:
             method = "saveDraft"
             col_main_data["saveAsFlag"] = "saveAsDraft"
-
-        # 流程信息补充（与 Java line 320-324 一致）
-        if save_as_draft:
             workflow_def["toReGo"] = ""
             workflow_def["workflow_last_input"] = ""
             workflow_def["workflow_node_condition_input"] = ""
+            if not col_main_data.get("deadLineDateTime"):
+                hidden = str(col_main_data.get("deadLineDateTimeHidden", "")).strip()
+                if hidden:
+                    try:
+                        hidden_dt = datetime.strptime(hidden, "%Y-%m-%d %H:%M")
+                        col_main_data["deadLineDateTime"] = (
+                            hidden_dt + timedelta(days=1)
+                        ).strftime("%Y-%m-%d %H:%M")
+                    except Exception:
+                        pass
+            col_main_data["canPreDealMerge"] = None
 
         map_data = {
             "workflow_definition": workflow_def,
@@ -1524,8 +2018,8 @@ class A8Client:
         }
 
         # 与 Java line 327 一致
-        form_data = "CSRFTOKEN=&_json_params=" + urllib.parse.quote(
-            json.dumps(map_data, ensure_ascii=False)
+        form_data = "CSRFTOKEN=&_json_params=" + urllib.parse.quote_plus(
+            json.dumps(map_data, ensure_ascii=False, separators=(",", ":")), safe=""
         )
 
         cur_template_id = col_main_data.get("curTemId", "")
@@ -1535,16 +2029,99 @@ class A8Client:
             f"method=newColl&templateId={cur_template_id}&from=templateNewColl"
         )
 
-        response = self._request(
-            "POST", url, cookie, data=form_data, headers={"Referer": referer}
-        )
+        print(f"  method: {method}")
+        print(f"  Referer: {referer}")
+        print(f"  colMainData 完整数据: {json.dumps(col_main_data, ensure_ascii=False)}")
+        print(f"  contentSaveId: {col_main_data.get('contentSaveId')}")
+        print(f"  contentDataId: {col_main_data.get('contentDataId')}")
+        print(f"  _json_params: {json.dumps(map_data, ensure_ascii=False)}")
+
+        headers = {
+            "Referer": referer,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "Accept-Language": "en,zh-CN;q=0.9,zh;q=0.8",
+            "Cache-Control": "max-age=0",
+            "Upgrade-Insecure-Requests": "1",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": self.a8_url,
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            "Cookie": cookie,
+        }
+        response = None
+        for i in range(3):
+            response = self._request(
+                "POST",
+                url,
+                cookie,
+                data=form_data,
+                headers=headers,
+            )
+            if method != "saveDraft":
+                break
+            if "content is null" not in (response.text or ""):
+                break
+            time.sleep(0.8 * (i + 1))
+
+        print(f"  响应: status={response.status_code}, text_length={len(response.text)}")
+        print(f"  返回内容: {response.text[:500] if response.text else '(空)'}")
+
+        # 检查是否包含错误信息（JavaScript alert）
+        if "alert" in response.text:
+            # 提取 alert 里的错误信息
+            alert_match = re.search(r"alert\(['\"]([^'\"]+)['\"]\)", response.text)
+            if alert_match:
+                error_msg = alert_match.group(1)
+                print(f"  检测到错误: {error_msg}")
+                raise Exception(f"表单提交失败，原因：{error_msg}")
 
         # 与 Java line 333-338 一致：body text 非空即报错
         soup = BeautifulSoup(response.text, "html.parser")
         body = soup.select_one("body")
-        if body is not None and body.get_text(strip=True):
-            error_text = body.get_text(strip=True)
-            raise Exception(f"表单提交失败，原因：{error_text}")
+        body_text = body.get_text(strip=True) if body else ""
+        if method == "saveDraft" and "content is null" in body_text:
+            template_payload = self._load_savedraft_template_payload()
+            if template_payload:
+                fallback_map_data = self._build_savedraft_payload_from_template(
+                    template_payload=template_payload,
+                    collab_info=collab_info,
+                    save_entity=save_entity,
+                    save_result=save_result,
+                    dead_line_date_time=col_main_data.get("deadLineDateTime", ""),
+                )
+                fallback_form_data = "CSRFTOKEN=&_json_params=" + urllib.parse.quote_plus(
+                    json.dumps(fallback_map_data, ensure_ascii=False, separators=(",", ":")),
+                    safe="",
+                )
+                response = self._request(
+                    "POST",
+                    url,
+                    cookie,
+                    data=fallback_form_data,
+                    headers=headers,
+                )
+                soup = BeautifulSoup(response.text, "html.parser")
+                body = soup.select_one("body")
+                body_text = body.get_text(strip=True) if body else ""
+                print(f"  fallback 响应: status={response.status_code}, text_length={len(response.text)}")
+                print(f"  fallback 返回内容: {response.text[:500] if response.text else '(空)'}")
+        if body_text:
+            print(f"DEBUG submitFormData error body: {body_text[:500]}")
+            raise Exception(f"表单提交失败，原因：{body_text}")
+
+        submit_meta: Dict[str, Any] = {}
+        script_match = re.search(
+            r"endSaveDraft\('([^']*)','([^']*)','([^']*)','([^']*)'\)",
+            response.text or "",
+        )
+        if script_match:
+            submit_meta = {
+                "summary_id": script_match.group(1),
+                "content_save_id": script_match.group(2),
+                "content_data_id": script_match.group(3),
+                "subject": script_match.group(4),
+            }
+        print("DEBUG submitFormData success!")
+        return submit_meta
 
     def _add_formson_row(
         self,

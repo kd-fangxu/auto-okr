@@ -57,6 +57,14 @@ class A8PreviewRequest(BaseModel):
     end_date: Optional[str] = None
 
 
+class A8DraftVerifyRequest(BaseModel):
+    content_id: str = ""
+    content_data_id: str = ""
+    template_id: str = ""
+    summary: str = ""
+    max_pages: int = 5
+
+
 class A8AutoFillRequest(BaseModel):
     report_ids: List[int]  # 要补全的报告 ID 列表
     start_date: Optional[str] = None
@@ -391,6 +399,26 @@ async def submit_a8_report(request: A8SubmitRequest):
             browser_cookie=config.browser_cookie,
         )
 
+        if request.save_draft and result.get("success"):
+            verify_content_id = str(
+                result.get("data", {}).get("summary_id", "")
+                or result.get("data", {}).get("content_id", "")
+                or ""
+            )
+            verify_result = client.verify_draft_visible(
+                username=config.username,
+                password=config.password,
+                content_id=verify_content_id,
+                content_data_id=str(
+                    result.get("data", {}).get("content_data_id", "") or ""
+                ),
+                template_id=request.template_id,
+                summary=request.summary,
+                browser_cookie=config.browser_cookie,
+                max_pages=5,
+            )
+            result["draft_verify"] = verify_result
+
         # 标记报告为已提交
         await _mark_reports_as_submitted(request.report_ids)
 
@@ -421,6 +449,31 @@ async def save_a8_draft(request: A8SubmitRequest):
     """保存 A8 工时草稿"""
     request.save_draft = True
     return await submit_a8_report(request)
+
+
+@router.post("/verify-draft")
+async def verify_a8_draft(request: A8DraftVerifyRequest):
+    config = await load_a8_config()
+    if not config or not config.username:
+        raise HTTPException(status_code=400, detail="请先配置 A8 用户名和密码")
+    try:
+        client = A8Client(
+            a8_url=config.url,
+            auto_ignore_push_warning=config.auto_ignore_push_warning,
+        )
+        result = client.verify_draft_visible(
+            username=config.username,
+            password=config.password,
+            content_id=request.content_id,
+            content_data_id=request.content_data_id,
+            template_id=request.template_id,
+            summary=request.summary,
+            browser_cookie=config.browser_cookie,
+            max_pages=request.max_pages,
+        )
+        return {"success": True, "data": result}
+    except Exception as e:
+        return {"success": False, "message": str(e)}
 
 
 @router.post("/batch-approve")

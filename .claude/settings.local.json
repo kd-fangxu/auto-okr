@@ -11,7 +11,8 @@
       "Bash(do:*)",
       "Bash(find:*)",
       "Bash(wmic process:*)",
-      "Bash(./doctor:*)"
+      "Bash(./doctor:*)",
+      "Bash(ls:*)"
     ]
   }
 }

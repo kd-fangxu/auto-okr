@@ -780,6 +780,8 @@ watch(visible, (val) => {
     if (savedTemplateId) {
       selectedTemplateId.value = savedTemplateId;
     }
+    // 立即加载模板列表
+    loadTemplates();
   }
 });
 
