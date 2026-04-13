@@ -11,6 +11,8 @@ from app.models.database import get_db
 from app.services.a8_service import (
     A8Config,
     A8Client,
+    DEFAULT_A8_RIGHT_ID,
+    DEFAULT_SUBMIT_FLOW_OPTIONS,
     load_a8_config,
     save_a8_config,
 )
@@ -34,6 +36,18 @@ class A8ConfigRequest(BaseModel):
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
     browser_cookie: str = ""  # 浏览器cookie，用于绕过脚本登录限制
+    right_id: str = DEFAULT_A8_RIGHT_ID
+    process_term_type: str = DEFAULT_SUBMIT_FLOW_OPTIONS["process_term_type"]
+    process_term_type_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["process_term_type_text"]
+    important_level: str = DEFAULT_SUBMIT_FLOW_OPTIONS["important_level"]
+    important_level_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["important_level_text"]
+    deadline_template: str = DEFAULT_SUBMIT_FLOW_OPTIONS["deadline_template"]
+    deadline_template_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["deadline_template_text"]
+    col_pigeonhole: str = DEFAULT_SUBMIT_FLOW_OPTIONS["col_pigeonhole"]
+    col_pigeonhole_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["col_pigeonhole_text"]
+    advance_remind: str = DEFAULT_SUBMIT_FLOW_OPTIONS["advance_remind"]
+    advance_remind_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["advance_remind_text"]
+    remind_interval: str = DEFAULT_SUBMIT_FLOW_OPTIONS["remind_interval"]
 
 
 class A8TestRequest(BaseModel):
@@ -384,6 +398,20 @@ async def submit_a8_report(request: A8SubmitRequest):
         client = A8Client(
             a8_url=config.url,
             auto_ignore_push_warning=config.auto_ignore_push_warning,
+            right_id=config.right_id,
+            submit_options={
+                "process_term_type": config.process_term_type,
+                "process_term_type_text": config.process_term_type_text,
+                "important_level": config.important_level,
+                "important_level_text": config.important_level_text,
+                "deadline_template": config.deadline_template,
+                "deadline_template_text": config.deadline_template_text,
+                "col_pigeonhole": config.col_pigeonhole,
+                "col_pigeonhole_text": config.col_pigeonhole_text,
+                "advance_remind": config.advance_remind,
+                "advance_remind_text": config.advance_remind_text,
+                "remind_interval": config.remind_interval,
+            },
         )
 
         # 使用 cap4 REST API 提交
@@ -460,6 +488,20 @@ async def verify_a8_draft(request: A8DraftVerifyRequest):
         client = A8Client(
             a8_url=config.url,
             auto_ignore_push_warning=config.auto_ignore_push_warning,
+            right_id=config.right_id,
+            submit_options={
+                "process_term_type": config.process_term_type,
+                "process_term_type_text": config.process_term_type_text,
+                "important_level": config.important_level,
+                "important_level_text": config.important_level_text,
+                "deadline_template": config.deadline_template,
+                "deadline_template_text": config.deadline_template_text,
+                "col_pigeonhole": config.col_pigeonhole,
+                "col_pigeonhole_text": config.col_pigeonhole_text,
+                "advance_remind": config.advance_remind,
+                "advance_remind_text": config.advance_remind_text,
+                "remind_interval": config.remind_interval,
+            },
         )
         result = client.verify_draft_visible(
             username=config.username,

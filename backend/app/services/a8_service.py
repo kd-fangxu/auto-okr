@@ -24,6 +24,20 @@ logger = logging.getLogger(__name__)
 A8_URL = "http://120.35.0.67:28101"
 A8_HOURS_OF_DAY = 8
 DEFAULT_JOB_TYPE_NAME = "开发"
+DEFAULT_A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
+DEFAULT_SUBMIT_FLOW_OPTIONS = {
+    "process_term_type": "0",
+    "process_term_type_text": "自动终止",
+    "important_level": "1",
+    "important_level_text": "普通",
+    "deadline_template": "2880",
+    "deadline_template_text": "2天",
+    "col_pigeonhole": "1",
+    "col_pigeonhole_text": "无",
+    "advance_remind": "0",
+    "advance_remind_text": "无",
+    "remind_interval": "2880",
+}
 
 # Cookie 缓存文件
 COOKIE_CACHE_FILE = (
@@ -38,6 +52,18 @@ class A8Config(BaseModel):
     auto_approve: bool = False
     auto_ignore_push_warning: bool = False
     browser_cookie: str = ""  # 用户提供的浏览器cookie，用于绕过脚本登录限制
+    right_id: str = DEFAULT_A8_RIGHT_ID
+    process_term_type: str = DEFAULT_SUBMIT_FLOW_OPTIONS["process_term_type"]
+    process_term_type_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["process_term_type_text"]
+    important_level: str = DEFAULT_SUBMIT_FLOW_OPTIONS["important_level"]
+    important_level_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["important_level_text"]
+    deadline_template: str = DEFAULT_SUBMIT_FLOW_OPTIONS["deadline_template"]
+    deadline_template_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["deadline_template_text"]
+    col_pigeonhole: str = DEFAULT_SUBMIT_FLOW_OPTIONS["col_pigeonhole"]
+    col_pigeonhole_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["col_pigeonhole_text"]
+    advance_remind: str = DEFAULT_SUBMIT_FLOW_OPTIONS["advance_remind"]
+    advance_remind_text: str = DEFAULT_SUBMIT_FLOW_OPTIONS["advance_remind_text"]
+    remind_interval: str = DEFAULT_SUBMIT_FLOW_OPTIONS["remind_interval"]
 
 
 # ============== A8LoginUtils - 登录工具类 ==============
@@ -515,9 +541,19 @@ class A8Client:
         self,
         a8_url: str = A8_URL,
         auto_ignore_push_warning: bool = False,
+        right_id: str = DEFAULT_A8_RIGHT_ID,
+        submit_options: Optional[Dict[str, Any]] = None,
     ):
         self.a8_url = a8_url
         self.auto_ignore_push_warning = auto_ignore_push_warning
+        self.right_id = (right_id or DEFAULT_A8_RIGHT_ID).strip() or DEFAULT_A8_RIGHT_ID
+        self.submit_options = DEFAULT_SUBMIT_FLOW_OPTIONS.copy()
+        if submit_options:
+            for key, default_val in DEFAULT_SUBMIT_FLOW_OPTIONS.items():
+                value = submit_options.get(key, default_val)
+                if value is None:
+                    value = default_val
+                self.submit_options[key] = str(value)
         self.session = requests.Session()
         self._session_cookie_seed = ""
         self.session.headers.update(
@@ -767,7 +803,7 @@ class A8Client:
         print("\n" + "-"*80)
         print("【步骤2】获取 Cap4 表单初始数据 (createOrEdit)")
         print(f"  URL: {self.a8_url}/seeyon/rest/cap4/form/createOrEdit")
-        print(f"  rightId: 2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454 (硬编码)")
+        print(f"  rightId: {self.right_id} (配置/默认)")
         print(f"  moduleId: {template_id} (用户选择)")
         create_res = self._get_cap4_create_data(template_id, cookie)
         if create_res:
@@ -867,13 +903,11 @@ class A8Client:
 
     def _get_cap4_create_data(self, template_id: str, cookie: str) -> Optional[Dict]:
         """获取 cap4 表单初始数据（与 Java getCreateDetailByTemplateId 一致）"""
-        # 与 Java line 648-659 一致
-        A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
         url = f"{self.a8_url}/seeyon/rest/cap4/form/createOrEdit"
         params = {
             "_r": "v",
             "type": "create",
-            "rightId": A8_RIGHT_ID,  # 硬编码，与 Java 一致
+            "rightId": self.right_id,
             "moduleId": template_id,
             "subState": "",
             "isSubFlow": "false",
@@ -887,7 +921,7 @@ class A8Client:
         # Referer 中也需要包含 rightId，与 Java 一致
         headers = {
             "Content-Type": "application/json",
-            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={A8_RIGHT_ID}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
+            "Referer": f"{self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create&rightId={self.right_id}&moduleId={template_id}&subState=&isSubFlow=false&moduleType=1&sourceType=&sourceId=&nocache=1",
         }
         response = self._request("POST", url, cookie, json=params, headers=headers)
         if response.status_code != 200:
@@ -933,13 +967,12 @@ class A8Client:
         views_list = create_res.get("views", [])
 
         # 从 views 中获取正确的 rightId（第一个 view 的 rightId）
-        # 如果获取失败则使用硬编码的值（与 Java A8_RIGHT_ID 一致）
-        A8_RIGHT_ID = "2347691809210188539.-1900397636481823472_2471550285259033538.8156955229971566454"
+        # 如果获取失败则使用配置默认值（与 Java 常量一致）
         referer_right_id = (
             (collab_info or {}).get("colMainData", {}).get("formViewOperation", "")
             if isinstance(collab_info, dict)
             else ""
-        ) or A8_RIGHT_ID
+        ) or self.right_id
         if views_list and isinstance(views_list, list) and len(views_list) > 0:
             view_right = views_list[0].get("rightId", "") or ""
             if "." in view_right and "_" in view_right:
@@ -1952,28 +1985,28 @@ class A8Client:
         col_main_data["bodyType"] = collab_info.get("body_type", "")
 
         # 流程默认值（与 Java line 277-308 一致）
-        col_main_data["processTermType"] = "0"
-        col_main_data["processTermType_select"] = "0"
-        col_main_data["processTermType_text"] = "自动终止"
+        col_main_data["processTermType"] = self.submit_options["process_term_type"]
+        col_main_data["processTermType_select"] = self.submit_options["process_term_type"]
+        col_main_data["processTermType_text"] = self.submit_options["process_term_type_text"]
         col_main_data["processTermTypeCheck"] = None
 
-        col_main_data["importantLevel"] = "1"
-        col_main_data["importantLevel_select"] = "1"
-        col_main_data["importantLevel_text"] = "普通"
+        col_main_data["importantLevel"] = self.submit_options["important_level"]
+        col_main_data["importantLevel_select"] = self.submit_options["important_level"]
+        col_main_data["importantLevel_text"] = self.submit_options["important_level_text"]
 
-        col_main_data["deadlineTemplate"] = "2880"
-        col_main_data["deadlineTemplate_select"] = "2880"
-        col_main_data["deadlineTemplate_text"] = "2天"
+        col_main_data["deadlineTemplate"] = self.submit_options["deadline_template"]
+        col_main_data["deadlineTemplate_select"] = self.submit_options["deadline_template"]
+        col_main_data["deadlineTemplate_text"] = self.submit_options["deadline_template_text"]
 
-        col_main_data["colPigeonhole"] = "1"
-        col_main_data["colPigeonhole_select"] = "1"
-        col_main_data["colPigeonhole_text"] = "无"
+        col_main_data["colPigeonhole"] = self.submit_options["col_pigeonhole"]
+        col_main_data["colPigeonhole_select"] = self.submit_options["col_pigeonhole"]
+        col_main_data["colPigeonhole_text"] = self.submit_options["col_pigeonhole_text"]
 
-        col_main_data["advanceRemind"] = "0"
-        col_main_data["advanceRemind_select"] = "0"
-        col_main_data["advanceRemind_text"] = "无"
+        col_main_data["advanceRemind"] = self.submit_options["advance_remind"]
+        col_main_data["advanceRemind_select"] = self.submit_options["advance_remind"]
+        col_main_data["advanceRemind_text"] = self.submit_options["advance_remind_text"]
 
-        col_main_data["remindInterval"] = "2880"
+        col_main_data["remindInterval"] = self.submit_options["remind_interval"]
 
         col_main_data["mergeIgnoreCommentRequired"] = None
         col_main_data["mergeContentLast"] = None
