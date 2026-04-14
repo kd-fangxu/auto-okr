@@ -11,6 +11,7 @@ from app.models.database import get_db
 from app.services.a8_service import (
     A8Config,
     A8Client,
+    A8LoginUtils,
     DEFAULT_A8_RIGHT_ID,
     DEFAULT_SUBMIT_FLOW_OPTIONS,
     load_a8_config,
@@ -62,7 +63,8 @@ class A8SubmitRequest(BaseModel):
     template_id: str  # A8 模板 ID（用户提交时选择）
     category_map: Dict[str, str] = {}  # 工作分类到 A8 任务类型的映射
     confirmed: bool = False  # 是否已确认（校验警告时需要）
-    save_draft: bool = False  # 是否存为草稿
+    save_draft: bool = True  # 兼容字段：后端固定按草稿处理，不再直接发送
+    work_items: Optional[List[Dict[str, Any]]] = None  # 前端确认后的工时条目（优先使用）
 
 
 class A8PreviewRequest(BaseModel):
@@ -83,6 +85,7 @@ class A8AutoFillRequest(BaseModel):
     report_ids: List[int]  # 要补全的报告 ID 列表
     start_date: Optional[str] = None
     end_date: Optional[str] = None
+    missing_dates: Optional[List[str]] = None  # 前端传入的缺失工作日列表
 
 
 class A8WorkHourItem(BaseModel):
@@ -149,41 +152,52 @@ async def get_a8_templates():
 @router.post("/preview")
 async def preview_a8_submit(request: A8PreviewRequest):
     """
-    预览聚合后的工时汇总
-    返回按日期+任务类型聚合的工时条目列表
+    预览工时提交
+    返回选中的报告内容（作为 AI 读取的上下文）和缺失工作日列表
     """
+    config = await load_a8_config()
+    if not config or not config.username:
+        raise HTTPException(status_code=400, detail="请先配置 A8 用户名和密码")
+
     # 获取报告数据
     report_details = await _get_report_details(request.report_ids)
 
-    # 聚合
-    merged = _merge_report_detail(report_details)
+    # 获取报告内容用于 AI 读取
+    report_contents = await _build_report_contents(request.report_ids)
+
+    # 获取报告中有提交的日期列表
+    existing_dates = list(set(
+        d.get("activity_date", "") for d in report_details if d.get("activity_date")
+    ))
 
     # 检测缺失工作日（使用传入的时间范围或从报告推断）
     start_date = request.start_date
     end_date = request.end_date
     if not start_date or not end_date:
-        # 从已有数据推断
-        dates = [
-            d.get("activity_date", "") for d in report_details if d.get("activity_date")
-        ]
-        if dates:
-            dates.sort()
-            start_date = dates[0]
-            end_date = dates[-1]
+        if existing_dates:
+            existing_dates.sort()
+            start_date = existing_dates[0]
+            end_date = existing_dates[-1]
 
+    # 从 A8 获取未填写工日
     missing_dates = []
     if start_date and end_date:
-        existing_dates = [
-            d.get("activity_date", "") for d in report_details if d.get("activity_date")
-        ]
-        missing_dates = detect_missing_workdays(start_date, end_date, existing_dates)
+        client = A8Client(a8_url=config.url)
+        cookie = A8LoginUtils.login_with_cache(config.username, config.password)
+        missing_dates = client.get_unfilled_workdays(cookie, start_date, end_date)
 
     return {
         "success": True,
         "data": {
-            "items": merged,
-            "total_hours": sum(float(item.get("cost_time", 0)) for item in merged),
+            # 报告内容，用于 AI 读取生成工时条目
+            "report_contents": report_contents,
+            # 报告中有提交记录的日期列表
+            "existing_dates": existing_dates,
+            # 缺失工作日列表（从 A8 获取）
             "missing_dates": missing_dates,
+            # 时间范围
+            "start_date": start_date,
+            "end_date": end_date,
         },
     }
 
@@ -203,28 +217,32 @@ async def auto_fill_missing(request: A8AutoFillRequest):
     if not report_details:
         raise HTTPException(status_code=400, detail="未找到指定的报告")
 
-    # 检测缺失工作日
-    start_date = request.start_date
-    end_date = request.end_date
+    # 优先使用前端传入的缺失工作日列表
+    missing_dates = request.missing_dates or []
 
-    if not start_date or not end_date:
-        # 从已有数据推断
-        dates = [
-            d.get("activity_date", "") for d in report_details if d.get("activity_date")
-        ]
-        if dates:
-            dates.sort()
-            start_date = dates[0]
-            end_date = dates[-1]
+    if not missing_dates:
+        # 如果前端没有传入缺失工作日，则检测缺失工作日
+        start_date = request.start_date
+        end_date = request.end_date
 
-    existing_dates = []
-    if start_date and end_date:
-        existing_dates = [
-            d.get("activity_date", "") for d in report_details if d.get("activity_date")
-        ]
-        missing_dates = detect_missing_workdays(start_date, end_date, existing_dates)
-    else:
-        missing_dates = []
+        if not start_date or not end_date:
+            # 从已有数据推断
+            dates = [
+                d.get("activity_date", "") for d in report_details if d.get("activity_date")
+            ]
+            if dates:
+                dates.sort()
+                start_date = dates[0]
+                end_date = dates[-1]
+
+        existing_dates = []
+        if start_date and end_date:
+            existing_dates = [
+                d.get("activity_date", "") for d in report_details if d.get("activity_date")
+            ]
+            missing_dates = detect_missing_workdays(start_date, end_date, existing_dates)
+        else:
+            missing_dates = []
 
     if not missing_dates:
         return {"success": True, "data": [], "message": "没有缺失工作日"}
@@ -382,14 +400,22 @@ async def submit_a8_report(request: A8SubmitRequest):
     if not request.template_id:
         raise HTTPException(status_code=400, detail="请选择 A8 模板")
 
-    # 获取报告数据
-    report_details = await _get_report_details(request.report_ids)
+    submit_source = "report_ids"
+    if request.work_items:
+        try:
+            submit_details = _transform_work_items_for_a8_submit(request.work_items)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        submit_source = "work_items"
+    else:
+        # 获取报告数据
+        report_details = await _get_report_details(request.report_ids)
 
-    if not report_details:
-        raise HTTPException(status_code=400, detail="未找到指定的报告")
+        if not report_details:
+            raise HTTPException(status_code=400, detail="未找到指定的报告")
 
-    # 构建提交数据
-    submit_details = _transform_for_a8_submit(report_details, request.category_map)
+        # 构建提交数据
+        submit_details = _transform_for_a8_submit(report_details, request.category_map)
 
     if not submit_details:
         raise HTTPException(status_code=400, detail="没有可提交的工时条目")
@@ -414,6 +440,9 @@ async def submit_a8_report(request: A8SubmitRequest):
             },
         )
 
+        # 产品策略：点击“发送”只推送到 A8 待发，不做正式发送
+        forced_save_draft = True
+
         # 使用 cap4 REST API 提交
         result = client.send_report_cap4(
             username=config.username,
@@ -422,12 +451,12 @@ async def submit_a8_report(request: A8SubmitRequest):
             report_detail_list=submit_details,
             report_summary=request.summary,
             category_map=request.category_map,
-            save_as_draft=request.save_draft,
+            save_as_draft=forced_save_draft,
             confirmed=request.confirmed,
             browser_cookie=config.browser_cookie,
         )
 
-        if request.save_draft and result.get("success"):
+        if forced_save_draft and result.get("success"):
             verify_content_id = str(
                 result.get("data", {}).get("summary_id", "")
                 or result.get("data", {}).get("content_id", "")
@@ -446,6 +475,8 @@ async def submit_a8_report(request: A8SubmitRequest):
                 max_pages=5,
             )
             result["draft_verify"] = verify_result
+            result["mode"] = "wait_send_only"
+            result["submit_source"] = submit_source
 
         # 标记报告为已提交
         await _mark_reports_as_submitted(request.report_ids)
@@ -734,6 +765,41 @@ def _transform_for_a8_submit(
             }
         )
 
+    return result
+
+
+def _transform_work_items_for_a8_submit(work_items: List[Dict[str, Any]]) -> List[Dict]:
+    """将前端确认后的工时条目转换为 A8 提交格式（严格校验日期/工时）"""
+    result: List[Dict[str, Any]] = []
+    for idx, item in enumerate(work_items):
+        activity_date = str(item.get("activity_date", "") or "").strip()
+        if not activity_date:
+            raise ValueError(f"第{idx + 1}条工时缺少日期，请先修正后再提交")
+
+        try:
+            cost_time = float(item.get("cost_time", 0) or 0)
+        except Exception:
+            raise ValueError(f"第{idx + 1}条工时的工时数格式不正确")
+        if cost_time <= 0:
+            raise ValueError(f"第{idx + 1}条工时的工时数必须大于0")
+
+        job_type = "开发"
+        description = str(item.get("description", "") or "").strip() or "日常工作"
+        jira_job_code = str(item.get("jira_job_code", "") or "").strip()
+
+        result.append(
+            {
+                "activity_date": activity_date,
+                "work_category": job_type,
+                "problem_category": "",
+                "job_type": job_type,
+                "cost_time": cost_time,
+                "work_content": description,
+                "remark": "",
+                "jira_job_code": jira_job_code,
+                "result": "",
+            }
+        )
     return result
 
 

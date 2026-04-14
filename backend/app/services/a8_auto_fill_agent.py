@@ -103,8 +103,9 @@ def build_auto_fill_prompt(
 1. **描述必须基于报告内容**：工作描述必须严格从上述报告内容中提取，不要编造、臆测或虚构报告中没有提到的任务号、项目名或工作内容
 2. **不要编造任务号**：如果报告内容中没有明确的 Jira Issue Code（如 PROJ-123），则不要在描述中添加任务号，直接描述工作内容即可
 3. **工时默认 8 小时**：每个工作日的工时默认为 8 小时，除非报告内容明确显示工作量较少
-4. **任务类型合理匹配**：根据报告内容选择合适的任务类型（开发 / Bug修复 / 需求分析 / 测试 / 代码审查 / 会议 / 文档 等）
-5. **描述要工作日常化**：使用日常工作中的自然语言描述，避免过于正式或模板化的表达
+4. **每个缺失日期只能输出 1 条**：严禁同一 `activity_date` 输出多条记录
+5. **任务类型固定为开发**：`job_type` 必须为 `开发`
+6. **描述要工作日常化**：使用日常工作中的自然语言描述，避免过于正式或模板化的表达
 
 ## 工作日常化描述示例
 - ✅ "完成用户登录功能开发，修复了 session 过期问题"
@@ -151,6 +152,40 @@ def parse_auto_fill_response(response_text: str) -> List[WorkHourItem]:
     # 备用解析：尝试从文本中提取
     logger.warning("无法解析 AI 返回的 JSON，尝试备用解析")
     return []
+
+
+def normalize_auto_fill_items(
+    items: List[WorkHourItem], missing_dates: List[str]
+) -> List[WorkHourItem]:
+    """规范化 AI 结果：按日期最多一条、类型固定开发、工时收敛到合理值"""
+    missing_set = set(missing_dates)
+    merged_by_date: Dict[str, WorkHourItem] = {}
+    for item in items:
+        if item.activity_date not in missing_set:
+            logger.warning(f"AI 返回了不在缺失列表中的日期: {item.activity_date}")
+            continue
+
+        desc = (item.description or "").strip() or "日常工作"
+        if item.activity_date not in merged_by_date:
+            merged_by_date[item.activity_date] = WorkHourItem(
+                activity_date=item.activity_date,
+                job_type="开发",
+                cost_hours=8.0,
+                description=desc,
+            )
+            continue
+
+        # 同一天重复时合并描述，仍只保留一条
+        existed = merged_by_date[item.activity_date]
+        if desc and desc not in existed.description:
+            existed.description = f"{existed.description}\n; {desc}"
+
+    # 保持缺失日期顺序，便于前端展示
+    result: List[WorkHourItem] = []
+    for d in missing_dates:
+        if d in merged_by_date:
+            result.append(merged_by_date[d])
+    return result
 
 
 async def auto_fill_missing_workdays(
@@ -206,14 +241,8 @@ async def auto_fill_missing_workdays(
         # 解析响应
         items = parse_auto_fill_response(response_text)
 
-        # 验证日期是否匹配
-        missing_set = set(missing_dates)
-        result = []
-        for item in items:
-            if item.activity_date in missing_set:
-                result.append(item)
-            else:
-                logger.warning(f"AI 返回了不在缺失列表中的日期: {item.activity_date}")
+        # 规范化：同一日期最多一条，且任务类型固定“开发”
+        result = normalize_auto_fill_items(items, missing_dates)
 
         logger.info(f"AI 自动补全了 {len(result)} 条工时条目")
         return result

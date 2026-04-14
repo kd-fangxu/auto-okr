@@ -521,7 +521,12 @@
               {{ templateError }}
               <el-button size="small" @click="loadTemplates">重试</el-button>
             </div>
-            <div v-if="templateList.length === 0 && !templateLoading && !templateError" class="template-empty">
+            <div
+              v-if="
+                templateList.length === 0 && !templateLoading && !templateError
+              "
+              class="template-empty"
+            >
               当前账号下未找到可用模板，请联系管理员
             </div>
           </div>
@@ -577,7 +582,11 @@
           <el-button :loading="submitting" @click="handleSaveDraft"
             >保存草稿</el-button
           >
-          <el-button type="primary" :loading="submitting" @click="handleSubmit"
+          <el-button
+            type="primary"
+            :loading="submitting"
+            :disabled="aggregatedItems.length === 0"
+            @click="handleSubmit"
             >确认提交</el-button
           >
         </template>
@@ -646,7 +655,7 @@ import {
   Check,
   Refresh,
 } from "@element-plus/icons-vue";
-import { a8Api } from "@/api/a8";
+import { a8Api } from "../../api/a8";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -715,7 +724,10 @@ const loadTemplates = async () => {
       templateList.value = data.data || [];
       // 如果之前配置过模板，默认选中
       const savedTemplateId = localStorage.getItem("a8_last_template_id");
-      if (savedTemplateId && templateList.value.some((t) => t.id === savedTemplateId)) {
+      if (
+        savedTemplateId &&
+        templateList.value.some((t) => t.id === savedTemplateId)
+      ) {
         selectedTemplateId.value = savedTemplateId;
       }
     } else {
@@ -811,13 +823,11 @@ const handleConfirm = async () => {
     });
 
     if (data.success) {
-      aggregatedItems.value = data.data.items.map((item: any) => ({
-        activity_date: item.activity_date,
-        job_type: item.job_type || "开发",
-        cost_time: Number(item.cost_time || 0),
-        description: item.description || "",
-      }));
-      missingDates.value = data.data.missing_dates || [];
+      // 不再自动生成工时条目，只显示报告内容和缺失工作日
+      const existingDates = data.data.existing_dates || []; // 报告中有提交的日期
+      const allMissing = data.data.missing_dates || []; // 时间范围内所有缺失
+      // 缺失工作日 = 所有缺失 - 报告中有提交的日期
+      missingDates.value = allMissing.filter((d) => !existingDates.includes(d));
       // 默认全选所有缺失工作日
       selectedMissingDates.value = [...missingDates.value];
       step.value = "aggregate";
@@ -854,7 +864,7 @@ const handleAutoFill = async () => {
     if (data.success && data.data.length > 0) {
       autoFillResults.value = data.data.map((item: any) => ({
         activity_date: item.activity_date,
-        job_type: item.job_type || "开发",
+        job_type: "开发",
         cost_hours: Number(item.cost_hours || 0),
         description: item.description || "",
       }));
@@ -874,15 +884,20 @@ const handleAutoFill = async () => {
 const confirmAutoFill = () => {
   for (const item of autoFillResults.value) {
     const existIndex = aggregatedItems.value.findIndex(
-      (a) =>
-        a.activity_date === item.activity_date && a.job_type === item.job_type,
+      (a) => a.activity_date === item.activity_date,
     );
     if (existIndex >= 0) {
       aggregatedItems.value[existIndex].cost_time += item.cost_hours;
       aggregatedItems.value[existIndex].description +=
         `\n; ${item.description}`;
+      aggregatedItems.value[existIndex].job_type = "开发";
     } else {
-      aggregatedItems.value.push({ ...item, cost_time: item.cost_hours });
+      aggregatedItems.value.push({
+        activity_date: item.activity_date,
+        job_type: "开发",
+        cost_time: item.cost_hours,
+        description: item.description,
+      });
     }
   }
   autoFillResults.value = [];
@@ -938,7 +953,7 @@ const handleRegenerateItem = async () => {
     if (data.success && data.data) {
       const newItem = {
         activity_date: data.data.activity_date,
-        job_type: data.data.job_type || currentItem.value.job_type,
+        job_type: "开发",
         cost_hours: Number(
           data.data.cost_hours ||
             currentItem.value.cost_hours ||
@@ -968,17 +983,15 @@ const handleRegenerateItem = async () => {
     if (regeneratePrompt.value) {
       const prompt = regeneratePrompt.value.toLowerCase();
       if (prompt.includes("测试") || prompt.includes("test")) {
-        currentItem.value.job_type = "测试";
         currentItem.value.description = `根据要求调整为测试工作：${currentItem.value.description}`;
       } else if (prompt.includes("会议") || prompt.includes("meeting")) {
-        currentItem.value.job_type = "会议";
         currentItem.value.description = `根据要求调整为会议时间：${currentItem.value.description}`;
       } else if (prompt.includes("bug") || prompt.includes("修复")) {
-        currentItem.value.job_type = "Bug修复";
         currentItem.value.description = `根据要求调整为Bug修复：${currentItem.value.description}`;
       } else {
         currentItem.value.description = `${regeneratePrompt.value} - ${currentItem.value.description}`;
       }
+      currentItem.value.job_type = "开发";
 
       if (currentItemSource.value === "aggregated") {
         aggregatedItems.value[currentItemIndex.value] = {
@@ -1044,6 +1057,12 @@ const handleSaveDraft = async () => {
       summary: `工时报告-${selectedReportIds.value.length}份`,
       template_id: selectedTemplateId.value,
       category_map: {},
+      work_items: aggregatedItems.value.map((item) => ({
+        activity_date: item.activity_date,
+        job_type: item.job_type,
+        cost_time: Number(item.cost_time || 0),
+        description: item.description || "",
+      })),
     });
     if (data.success) {
       ElMessage.success("草稿保存成功");
@@ -1074,6 +1093,12 @@ const handleSubmit = async () => {
       summary: `工时报告-${selectedReportIds.value.length}份`,
       template_id: selectedTemplateId.value,
       category_map: {},
+      work_items: aggregatedItems.value.map((item) => ({
+        activity_date: item.activity_date,
+        job_type: item.job_type,
+        cost_time: Number(item.cost_time || 0),
+        description: item.description || "",
+      })),
     });
     if (data.success) {
       ElMessage.success("提交成功");

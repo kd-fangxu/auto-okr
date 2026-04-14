@@ -28,6 +28,14 @@ export interface A8WorkHourItem {
   jira_job_code?: string
 }
 
+export interface A8SubmitWorkItem {
+  activity_date: string
+  job_type: string
+  cost_time: number
+  description: string
+  jira_job_code?: string
+}
+
 export const a8Api = {
   // 获取配置
   getA8Config() {
@@ -46,7 +54,11 @@ export const a8Api = {
 
   // 获取模板列表
   getTemplates() {
-    return api.get<{ success: boolean; data: A8Template[] }>("/a8/templates")
+    return api.get<{
+      message: string
+      success: boolean
+      data: A8Template[] 
+}>("/a8/templates")
   },
 
   // 预览聚合
@@ -56,8 +68,10 @@ export const a8Api = {
     end_date?: string
   }) {
     return api.post<{
+      message: string
       success: boolean
       data: {
+        existing_dates: never[]
         items: A8PreviewItem[]
         total_hours: number
         missing_dates: string[]
@@ -86,6 +100,7 @@ export const a8Api = {
     template_id: string
     category_map: Record<string, string>
     confirmed?: boolean
+    work_items?: A8SubmitWorkItem[]
   }) {
     return api.post<{
       success: boolean
@@ -100,6 +115,7 @@ export const a8Api = {
     summary: string
     template_id: string
     category_map: Record<string, string>
+    work_items?: A8SubmitWorkItem[]
   }) {
     return api.post<{ success: boolean; message: string }>("/a8/save-draft", data)
   },

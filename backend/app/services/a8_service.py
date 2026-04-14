@@ -693,6 +693,129 @@ class A8Client:
             "matched_items": matched[:20],
         }
 
+    def get_unfilled_workdays(
+        self,
+        cookie: str,
+        start_date: str,
+        end_date: str,
+    ) -> List[str]:
+        """
+        获取未填写工时的工作日列表
+        调用 A8 的"工作日工时未填报查询"报表
+        """
+        # 报表 ID: 3098973709647955683
+        # 报表查询 ID: 7862466538275884248
+        url = f"{self.a8_url}/seeyon/rest/cap4/report/3098973709647955683/query/7862466538275884248/1"
+
+        headers = {
+            "Content-Type": "application/json",
+            "Referer": f"{self.a8_url}/seeyon/rest/cap4/report/3098973709647955683/7862466538275884248/1/index.html?bizId=3098973709647955683&appId=7862466538275884248",
+        }
+
+        # 查询参数：工时日期范围 + 当日工时未填满 + 是工作日
+        query_params = {
+            "userConditions": [
+                {
+                    "aliasTableName": "formson_0494_1",
+                    "fieldName": "field0006",
+                    "fieldValue": start_date,
+                    "leftChar": "(",
+                    "operation": "GreatEqual",
+                    "rightChar": "",
+                    "rowOperation": "and",
+                    "fieldType": "TIMESTAMP",
+                    "inputType": "date",
+                },
+                {
+                    "aliasTableName": "formson_0494_1",
+                    "fieldName": "field0006",
+                    "fieldValue": end_date,
+                    "leftChar": "",
+                    "operation": "LessEqual",
+                    "rightChar": ")",
+                    "rowOperation": "and",
+                    "fieldType": "TIMESTAMP",
+                    "inputType": "date",
+                },
+                {
+                    "aliasTableName": "formson_0494_1",
+                    "fieldName": "field0017",
+                    "fieldValue": [{"id": "6962225325866241176", "name": "否", "value": "0"}],
+                    "leftChar": "(",
+                    "operation": "Equal",
+                    "rightChar": ")",
+                    "rowOperation": "and",
+                    "fieldType": "DECIMAL",
+                    "inputType": "select",
+                },
+                {
+                    "aliasTableName": "formmain_0493_0",
+                    "fieldName": "field0024",
+                    "fieldValue": "是",
+                    "leftChar": "(",
+                    "operation": "Like",
+                    "rightChar": ")",
+                    "rowOperation": "and",
+                    "fieldType": "VARCHAR",
+                    "inputType": "text",
+                },
+            ],
+            "customOrderFields": [],
+            "bizId": "3098973709647955683",
+            "appId": "7862466538275884248",
+            "_t": str(int(datetime.now().timestamp() * 1000)),
+            "isShowCondition": True,
+            "schlogId": None,
+            "preview": None,
+            "conditionId": None,
+            "templateId": None,
+            "isMobile": False,
+            "print": False,
+            "bussId": "3098973709647955683",
+            "platform": "1",
+        }
+
+        payload = {
+            "platform": "1",
+            "op": "default",
+            "queryParams": query_params,
+            "pagination": {"page": 1, "pageSize": 200},
+            "enableConStyle": True,
+        }
+
+        response = self._request("POST", url, cookie, json=payload, headers=headers)
+
+        print(f"  获取未填写工时请求: status={response.status_code}")
+        print(f"  获取未填写工时响应: {response.text[:1000]}")
+
+        if response.status_code != 200:
+            print(f"  获取未填写工时失败: HTTP {response.status_code}")
+            return []
+
+        result = response.json()
+        data = result.get("data", {})
+        print(f"  获取未填写工时结果: code={result.get('code')}, data.success={data.get('success')}, errorMsg={data.get('errorMsg')}")
+        if result.get("code") != "0" or not data.get("success"):
+            print(f"  获取未填写工时失败: code={result.get('code')}, errorMsg={data.get('errorMsg')}")
+            return []
+            return []
+
+        data = result.get("data", {}).get("data", {})
+        rows = data.get("data", [])
+
+        # 提取工时日期（field0006）
+        unfilled_dates = []
+        for row in rows:
+            row_data = row.get("data", {})
+            # field0006 的 key 是 "4"
+            date_entry = row_data.get("4", {})
+            date_value = date_entry.get("v", "") if isinstance(date_entry, dict) else ""
+            if date_value and date_value not in unfilled_dates:
+                unfilled_dates.append(date_value)
+
+        print(f"  获取未填写工日: {unfilled_dates}")
+        return sorted(unfilled_dates)
+
     def get_user_template_list(
         self, username: str, password: str
     ) -> List[Dict[str, Any]]:
