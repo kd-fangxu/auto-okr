@@ -32,12 +32,9 @@
       {
         "from": "backend/dist/auto-okr-backend.exe",
         "to": "backend/auto-okr-backend.exe",
-        "filter": ["**/*"]
-      },
-      {
-        "from": "backend/dist/auto-okr-backend",
-        "to": "backend/auto-okr-backend",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "backend-data",
@@ -46,7 +43,10 @@
       {
         "from": "mcp",
         "to": "mcp",
-        "filter": ["**/*", "!**/node_modules/**"]
+        "filter": [
+          "**/*",
+          "!**/node_modules/**"
+        ]
       },
       {
         "from": "build/icon.ico",
@@ -57,7 +57,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },
@@ -65,7 +67,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ]
     },

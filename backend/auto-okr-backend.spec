@@ -9,9 +9,11 @@ MCP_JIRA_DIR = spec_dir.parent / 'mcp' / 'jira-mcp-python'
 a = Analysis(
     ['run_server.py'],
     pathex=[str(MCP_JIRA_DIR)],
-    binaries=[],
+    binaries=[
+    ('C:\\Users\\fangx\\AppData\\Roaming\\Python\\Python314\\site-packages\\py_mini_racer\\mini_racer.dll', '.'),
+],
     datas=[('app', 'app'), (str(MCP_JIRA_DIR / 'src'), 'src'), (str(MCP_JIRA_DIR / 'config'), 'config')],
-    hiddenimports=['app', 'app.api', 'app.models', 'app.services', 'app.tasks', 'app.utils', 'src', 'src.jira_client'],
+    hiddenimports=['app', 'app.api', 'app.models', 'app.services', 'app.tasks', 'app.utils', 'src', 'src.jira_client', 'py_mini_racer'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

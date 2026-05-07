@@ -6,8 +6,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 import json
+import logging
 
 from app.models.database import get_db
+from app.services.ai_service import generate_content
 from app.services.a8_service import (
     A8Config,
     A8Client,
@@ -25,6 +27,7 @@ from app.services.a8_auto_fill_agent import (
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 # ============== Request/Response Models ==============
@@ -420,6 +423,11 @@ async def submit_a8_report(request: A8SubmitRequest):
     if not submit_details:
         raise HTTPException(status_code=400, detail="没有可提交的工时条目")
 
+    # 工时总体内容：优先 AI 生成，失败则回退到前端传入值
+    summary_for_submit = await _generate_a8_submit_summary(
+        request.report_ids, submit_details, request.summary
+    )
+
     try:
         client = A8Client(
             a8_url=config.url,
@@ -449,12 +457,13 @@ async def submit_a8_report(request: A8SubmitRequest):
             password=config.password,
             template_id=request.template_id,
             report_detail_list=submit_details,
-            report_summary=request.summary,
+            report_summary=summary_for_submit,
             category_map=request.category_map,
             save_as_draft=forced_save_draft,
             confirmed=request.confirmed,
             browser_cookie=config.browser_cookie,
         )
+        result["summary_used"] = summary_for_submit
 
         if forced_save_draft and result.get("success"):
             verify_content_id = str(
@@ -766,6 +775,67 @@ def _transform_for_a8_submit(
         )
 
     return result
+
+
+async def _generate_a8_submit_summary(
+    report_ids: List[int], submit_details: List[Dict[str, Any]], fallback_summary: str
+) -> str:
+    """根据工时条目和报告内容生成 A8 主表“工时总体内容”"""
+    fallback = (fallback_summary or "").strip() or "工时填报"
+    try:
+        llm_config = await _get_llm_config()
+        if not llm_config.get("api_key"):
+            return fallback
+
+        report_contents = await _build_report_contents(report_ids)
+        report_text = "\n".join(
+            [
+                f"- {r.get('type', '报告')}（{r.get('date_range', '')}）：{(r.get('content', '') or '')[:280]}"
+                for r in report_contents[:5]
+            ]
+        )
+        if not report_text:
+            report_text = "- 无"
+
+        item_lines: List[str] = []
+        for idx, item in enumerate(submit_details[:20], 1):
+            date_text = item.get("activity_date", "")
+            job_type = item.get("job_type") or item.get("work_category") or "开发"
+            hours = item.get("cost_time", 0)
+            desc = (
+                item.get("work_content")
+                or item.get("description")
+                or item.get("remark")
+                or ""
+            )
+            item_lines.append(
+                f"{idx}. 日期:{date_text} | 类型:{job_type} | 工时:{hours}h | 内容:{str(desc)[:140]}"
+            )
+        detail_text = "\n".join(item_lines) if item_lines else "- 无"
+
+        user_prompt = f"""请基于以下信息，生成可直接写入 A8 工时主表 field0004 的“工时总体内容”。
+
+要求：
+1. 使用中文，120~220字；
+2. 总结主要工作与结果，不要逐条罗列；
+3. 不要输出 Markdown、标题、序号、引号，只输出一段纯文本；
+4. 不要编造未出现的项目名、任务号或成果。
+
+报告摘要：
+{report_text}
+
+工时条目：
+{detail_text}
+"""
+        system_prompt = "你是企业工时填报助手，擅长将离散工时条目整合为简洁、真实、可审阅的总体工作描述。"
+        content, _ = await generate_content(llm_config, system_prompt, user_prompt)
+        summary = (content or "").strip()
+        if not summary:
+            return fallback
+        return summary[:500]
+    except Exception as e:
+        logger.warning(f"AI 生成 A8 工时总体内容失败，回退默认摘要: {e}")
+        return fallback
 
 
 def _transform_work_items_for_a8_submit(work_items: List[Dict[str, Any]]) -> List[Dict]:

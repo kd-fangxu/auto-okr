@@ -793,15 +793,19 @@ class A8Client:
             return []
 
         result = response.json()
-        data = result.get("data", {})
-        print(f"  获取未填写工时结果: code={result.get('code')}, data.success={data.get('success')}, errorMsg={data.get('errorMsg')}")
-        if result.get("code") != "0" or not data.get("success"):
-            print(f"  获取未填写工时失败: code={result.get('code')}, errorMsg={data.get('errorMsg')}")
+        code = result.get("code")
+        print(f"  获取未填写工时结果: code={code}, 原始响应={list(result.keys())}")
+        if code != "0":
+            print(f"  获取未填写工时失败: code={code}, errorMsg={result.get('errorMsg', result.get('message', ''))}")
             return []
+
+        data_wrapper = result.get("data", {})
+        if data_wrapper and data_wrapper.get("success") is False:
+            print(f"  获取未填写工时失败: 业务返回success=false, errorMsg={data_wrapper.get('errorMsg', '')}")
             return []
 
         data = result.get("data", {}).get("data", {})
-        rows = data.get("data", [])
+        rows = data.get("data", []) if isinstance(data, dict) else []
 
         # 提取工时日期（field0006）
         unfilled_dates = []
@@ -884,10 +888,12 @@ class A8Client:
         browser_cookie: str = "",
     ) -> Dict[str, Any]:
         """
-        使用 cap4 REST API 发送或暂存工时报告
-        与 Java sendReport 方法完全一致
+        使用 cap4 REST API 发送或暂存工时报告。
+        第一优先级对齐 demo-a8-java 的 sendReport 主链路：
+        getCreateDetailByTemplateId -> buildSaveEntity -> transferReportDetailDOListToFormson
+        -> checkAffairAndLock -> saveOrUpdate -> submitFormData
 
-        优先使用 browser_cookie（用户提供的浏览器cookie），如果为空则尝试登录
+        兼容 browser_cookie（用户提供的浏览器 cookie）。
         """
         # 参数校验
         if not username:
@@ -897,7 +903,7 @@ class A8Client:
         if not password:
             raise Exception("A8系统密码不能为空")
 
-        # 优先使用用户提供的浏览器cookie，绕过脚本登录限制
+        # 优先使用用户提供的浏览器 cookie，绕过脚本登录限制
         if browser_cookie:
             cookie = browser_cookie
             print("\n" + "="*80)
@@ -909,6 +915,9 @@ class A8Client:
             print("="*80)
             cookie = self._login(username, password, force_refresh=True)
         self._init_portal_context(cookie)
+
+        # 与 Java 逻辑一致：若未确认但配置了自动忽略提示，则自动确认
+        confirmed = confirmed or self.auto_ignore_push_warning
 
         print("\n" + "-"*80)
         print("【步骤1】获取 CollaborationInfo")
@@ -924,36 +933,52 @@ class A8Client:
         print("-"*80)
 
         print("\n" + "-"*80)
-        print("【步骤2】获取 Cap4 表单初始数据 (createOrEdit)")
+        print("【步骤2】获取 Cap4 表单初始数据 (Java: getCreateDetailByTemplateId)")
         print(f"  URL: {self.a8_url}/seeyon/rest/cap4/form/createOrEdit")
         print(f"  rightId: {self.right_id} (配置/默认)")
         print(f"  moduleId: {template_id} (用户选择)")
-        create_res = self._get_cap4_create_data(template_id, cookie)
-        if create_res:
-            content = create_res.get('content', {})
-            views = create_res.get('views', [{}])
-            print(f"  返回: content.id={content.get('id')}")
-            print(f"        content.contentDataId={content.get('contentDataId')}")
-            print(f"        views[0].rightId={views[0].get('rightId') if views else 'N/A'}")
-        else:
-            raise Exception("获取 cap4 表单数据失败")
+        create_res = self._get_create_detail_by_template_id(template_id, self.right_id, cookie)
+        data_detail = create_res.get("data", {}).get("data", {})
+        content = data_detail.get("content", {})
+        views = data_detail.get("views", [{}])
+        print(f"  返回: content.id={content.get('id')}")
+        print(f"        content.contentDataId={content.get('contentDataId')}")
+        print(f"        views[0].rightId={views[0].get('rightId') if views else 'N/A'}")
         print("-"*80)
 
         print("\n" + "-"*80)
-        print("【步骤3】构建 saveEntity")
+        print("【步骤3】构建 saveEntity (Java: buildSaveEntity + transferReportDetailDOListToFormson)")
         print(f"  template_id: {template_id}")
         print(f"  report_summary: {report_summary}")
         print(f"  save_as_draft: {save_as_draft}")
         print(f"  工时条目数: {len(report_detail_list)}")
-        save_entity = self._build_cap4_save_entity(
+        save_entity = self._build_save_entity(
+            collab_info,
             create_res,
             template_id,
             category_map,
             report_detail_list,
             report_summary,
             save_as_draft,
-            collab_info,
+            confirmed,
+            cookie,
         )
+
+        # 与 _submit_form_data 保持一致，兼容大小写键名
+        if save_as_draft:
+            save_entity["content"]["SaveType"] = "5"
+            save_entity["content"]["OptType"] = "saveAs"
+            save_entity["content"]["saveType"] = "5"
+            save_entity["content"]["optType"] = "saveAs"
+            save_entity["content"]["NeedCheckRule"] = "0"
+            save_entity["content"]["needCheckRule"] = "0"
+        else:
+            save_entity["content"]["SaveType"] = "1"
+            save_entity["content"].pop("OptType", None)
+            save_entity["content"]["saveType"] = "1"
+            save_entity["content"]["optType"] = ""
+            save_entity["content"]["NeedCheckRule"] = "1"
+            save_entity["content"]["needCheckRule"] = "1"
         print(f"  构建完成: moduleId={save_entity.get('content', {}).get('moduleId')}")
         print("-"*80)
 
@@ -967,21 +992,11 @@ class A8Client:
         print("-"*80)
 
         print("\n" + "-"*80)
-        print("【步骤5】保存表单数据 (saveOrUpdate)")
+        print("【步骤5】保存表单数据 (Java: saveOrUpdate)")
         print(f"  URL: {self.a8_url}/seeyon/rest/cap4/form/saveOrUpdate")
-        print(f"  Referer: {self.a8_url}/seeyon/common/cap4/template/display/pc/form/dist/index.html?_r=v&type=create...")
-        if save_as_draft:
-            save_entity["content"]["saveType"] = "5"
-            save_entity["content"]["optType"] = "saveAs"
-            save_entity["content"]["needCheckRule"] = "0"
-        else:
-            save_entity["content"]["saveType"] = "1"
-            save_entity["content"]["optType"] = ""
-            save_entity["content"]["needCheckRule"] = "1"
-        save_result = self._save_cap4_form(save_entity, cookie)
-        print(f"  save_result 完整结构: {json.dumps(save_result, ensure_ascii=False)[:800]}")
-        if save_result:
-            print(f"  save_result.content: {json.dumps(save_result.get('content', {}), ensure_ascii=False)[:500]}")
+        save_content = self._save_or_update(save_entity, cookie)
+        save_result = {"content": save_content or {}}
+        print(f"  save_result.content: {json.dumps(save_result.get('content', {}), ensure_ascii=False)[:500]}")
         print("-"*80)
 
         print("\n" + "-"*80)
@@ -992,11 +1007,10 @@ class A8Client:
 
         content_id = None
         content_data_id = None
-        if isinstance(save_result, dict):
-            content_obj = save_result.get("content", {})
-            if isinstance(content_obj, dict):
-                content_id = content_obj.get("id")
-                content_data_id = content_obj.get("contentDataId")
+        content_obj = save_result.get("content", {})
+        if isinstance(content_obj, dict):
+            content_id = content_obj.get("id")
+            content_data_id = content_obj.get("contentDataId")
         summary_id = submit_meta.get("summary_id") if isinstance(submit_meta, dict) else None
 
         print("\n" + "="*80)
@@ -1593,7 +1607,7 @@ class A8Client:
         content["NeedCheckRule"] = "0" if save_as_draft else ("0" if confirmed else "1")
         content["NeedSn"] = "0"
         content["NeedCheckCustom"] = "1"
-        content["title"] = "工时报告-{项目名称}-{报告内容}-{填报人}-{填报日期}"
+        # 标题沿用 A8 模板返回值，不在这里覆盖
         content["checkNull"] = "0" if save_as_draft else "1"
         content["moduleTemplateId"] = template_id
         content["moduleId"] = collab_info.get("summary_id", "")
@@ -2142,8 +2156,10 @@ class A8Client:
         col_main_data["canTrackWorkFlow"] = "0"
 
         # 草稿判断（与 Java line 313 一致：saveType="5" AND optType="saveAs"）
-        save_type = content.get("saveType", "1")
-        opt_type = content.get("optType", "")
+        save_type = content.get("saveType") or content.get("SaveType") or "1"
+        opt_type = content.get("optType")
+        if opt_type is None:
+            opt_type = content.get("OptType", "")
         save_as_draft = save_type == "5" and opt_type == "saveAs"
 
         method = "send"
