@@ -1,0 +1,43 @@
+directories:
+  output: dist-new-5
+  buildResources: build
+appId: com.auto-okr.app
+productName: Auto-OKR
+files:
+  - filter:
+      - electron/**/*
+      - frontend/dist/**/*
+      - build/**/*
+extraResources:
+  - from: backend/dist/auto-okr-backend.exe
+    to: backend/auto-okr-backend.exe
+    filter:
+      - '**/*'
+  - from: backend-data
+    to: backend/data
+  - from: mcp
+    to: mcp
+    filter:
+      - '**/*'
+      - '!**/node_modules/**'
+  - from: build/icon.ico
+    to: icon.ico
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+mac:
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Auto-OKR
+  include: build/installer.nsh
+electronVersion: 28.3.3

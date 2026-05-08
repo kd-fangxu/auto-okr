@@ -116,6 +116,7 @@ async def get_a8_config():
 async def save_a8_config_api(config: A8ConfigRequest):
     """保存 A8 配置"""
     config_data = A8Config(**config.model_dump())
+    config_data.url = config_data.url.rstrip("/")
     await save_a8_config(config_data)
     return {"message": "A8 配置已保存"}
 
@@ -124,6 +125,8 @@ async def save_a8_config_api(config: A8ConfigRequest):
 async def test_a8_connection(request: A8TestRequest):
     """测试 A8 连接"""
     try:
+        if request.url.endswith("/"):
+            return {"success": False, "message": "A8 服务 URL 末尾不能包含斜杠（/），请去除后重试"}
         client = A8Client(a8_url=request.url)
         cookie = client.test_connection(request.username, request.password)
         return {"success": True, "message": "连接成功"}
@@ -184,21 +187,27 @@ async def preview_a8_submit(request: A8PreviewRequest):
 
     # 从 A8 获取未填写工日
     missing_dates = []
+    missing_dates_error = None
     if start_date and end_date:
-        client = A8Client(a8_url=config.url)
-        cookie = A8LoginUtils.login_with_cache(config.username, config.password)
-        missing_dates = client.get_unfilled_workdays(cookie, start_date, end_date)
+        try:
+            client = A8Client(a8_url=config.url)
+            cookie = A8LoginUtils.login_with_cache(config.username, config.password)
+            if not cookie:
+                missing_dates_error = "Cookie 为空，登录失败"
+            else:
+                missing_dates = client.get_unfilled_workdays(cookie, start_date, end_date)
+        except Exception as e:
+            import traceback
+            missing_dates_error = str(e)
+            logger.error(f"[preview] 获取未填工时异常: {e}\n{traceback.format_exc()}")
 
     return {
         "success": True,
         "data": {
-            # 报告内容，用于 AI 读取生成工时条目
             "report_contents": report_contents,
-            # 报告中有提交记录的日期列表
             "existing_dates": existing_dates,
-            # 缺失工作日列表（从 A8 获取）
             "missing_dates": missing_dates,
-            # 时间范围
+            "missing_dates_error": missing_dates_error,
             "start_date": start_date,
             "end_date": end_date,
         },

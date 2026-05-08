@@ -21,7 +21,7 @@
     "appId": "com.auto-okr.app",
     "productName": "Auto-OKR",
     "directories": {
-      "output": "dist"
+      "output": "dist-new-5"
     },
     "files": [
       "electron/**/*",

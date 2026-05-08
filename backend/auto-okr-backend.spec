@@ -1,19 +1,51 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_all
 
-import os
-from pathlib import Path
+datas = [('..\\mcp\\jira-mcp-python\\src', 'src'), ('C:\\Users\\fangx\\AppData\\Roaming\\Python\\Python314\\site-packages\\py_mini_racer\\mini_racer.dll', '.')]
+binaries = []
+hiddenimports = ['uvicorn.logging', 'uvicorn.loops', 'uvicorn.loops.auto', 'uvicorn.protocols', 'uvicorn.protocols.http', 'uvicorn.protocols.http.auto', 'uvicorn.middleware', 'uvicorn.middleware.asgi2', 'uvicorn.middleware.wsgi', 'uvicorn.lifespan', 'uvicorn.lifespan.on', 'uvicorn.lifespan.off']
+tmp_ret = collect_all('langchain_core')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('langchain')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('langchain_community')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('langchain_openai')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('langsmith')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('langgraph')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('tiktoken_ext')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('tiktoken_ext.openai_public')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('httpx')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('httpcore')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('openai')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('charset_normalizer')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('pydantic')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('aiosqlite')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('apscheduler')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('bs4')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('py_mini_racer')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
-spec_dir = Path(os.getcwd())
-MCP_JIRA_DIR = spec_dir.parent / 'mcp' / 'jira-mcp-python'
 
 a = Analysis(
-    ['run_server.py'],
-    pathex=[str(MCP_JIRA_DIR)],
-    binaries=[
-    ('C:\\Users\\fangx\\AppData\\Roaming\\Python\\Python314\\site-packages\\py_mini_racer\\mini_racer.dll', '.'),
-],
-    datas=[('app', 'app'), (str(MCP_JIRA_DIR / 'src'), 'src'), (str(MCP_JIRA_DIR / 'config'), 'config')],
-    hiddenimports=['app', 'app.api', 'app.models', 'app.services', 'app.tasks', 'app.utils', 'src', 'src.jira_client', 'py_mini_racer'],
+    ['app\\main.py'],
+    pathex=[],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

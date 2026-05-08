@@ -544,7 +544,7 @@ class A8Client:
         right_id: str = DEFAULT_A8_RIGHT_ID,
         submit_options: Optional[Dict[str, Any]] = None,
     ):
-        self.a8_url = a8_url
+        self.a8_url = a8_url.rstrip("/")
         self.auto_ignore_push_warning = auto_ignore_push_warning
         self.right_id = (right_id or DEFAULT_A8_RIGHT_ID).strip() or DEFAULT_A8_RIGHT_ID
         self.submit_options = DEFAULT_SUBMIT_FLOW_OPTIONS.copy()
@@ -712,7 +712,6 @@ class A8Client:
             "Referer": f"{self.a8_url}/seeyon/rest/cap4/report/3098973709647955683/7862466538275884248/1/index.html?bizId=3098973709647955683&appId=7862466538275884248",
         }
 
-        # 查询参数：工时日期范围 + 当日工时未填满 + 是工作日
         query_params = {
             "userConditions": [
                 {
@@ -783,41 +782,50 @@ class A8Client:
             "enableConStyle": True,
         }
 
-        response = self._request("POST", url, cookie, json=payload, headers=headers)
-
-        print(f"  获取未填写工时请求: status={response.status_code}")
-        print(f"  获取未填写工时响应: {response.text[:1000]}")
-
-        if response.status_code != 200:
-            print(f"  获取未填写工时失败: HTTP {response.status_code}")
+        try:
+            response = self._request("POST", url, cookie, json=payload, headers=headers)
+            logger.info(f"[get_unfilled_workdays] HTTP status={response.status_code}, body={response.text[:500]}")
+        except Exception as e:
+            logger.error(f"[get_unfilled_workdays] 请求异常: {e}", exc_info=True)
             return []
 
-        result = response.json()
+        if response.status_code != 200:
+            logger.error(f"[get_unfilled_workdays] HTTP {response.status_code}, body={response.text[:500]}")
+            return []
+
+        try:
+            result = response.json()
+        except Exception as e:
+            logger.error(f"[get_unfilled_workdays] JSON解析失败: {e}, body={response.text[:500]}")
+            return []
+
         code = result.get("code")
-        print(f"  获取未填写工时结果: code={code}, 原始响应={list(result.keys())}")
+        logger.info(f"[get_unfilled_workdays] code={code}, keys={list(result.keys())}")
+
         if code != "0":
-            print(f"  获取未填写工时失败: code={code}, errorMsg={result.get('errorMsg', result.get('message', ''))}")
+            error_msg = result.get("errorMsg", result.get("message", ""))
+            logger.error(f"[get_unfilled_workdays] A8返回code={code}, errorMsg={error_msg}")
             return []
 
         data_wrapper = result.get("data", {})
         if data_wrapper and data_wrapper.get("success") is False:
-            print(f"  获取未填写工时失败: 业务返回success=false, errorMsg={data_wrapper.get('errorMsg', '')}")
+            error_msg = data_wrapper.get("errorMsg", "")
+            logger.error(f"[get_unfilled_workdays] success=false, errorMsg={error_msg}")
             return []
 
         data = result.get("data", {}).get("data", {})
         rows = data.get("data", []) if isinstance(data, dict) else []
+        logger.info(f"[get_unfilled_workdays] 命中 {len(rows)} 条未填工日记录")
 
-        # 提取工时日期（field0006）
         unfilled_dates = []
         for row in rows:
             row_data = row.get("data", {})
-            # field0006 的 key 是 "4"
             date_entry = row_data.get("4", {})
             date_value = date_entry.get("v", "") if isinstance(date_entry, dict) else ""
             if date_value and date_value not in unfilled_dates:
                 unfilled_dates.append(date_value)
 
-        print(f"  获取未填写工日: {unfilled_dates}")
+        logger.info(f"[get_unfilled_workdays] 最终未填工日: {unfilled_dates}")
         return sorted(unfilled_dates)
 
     def get_user_template_list(
@@ -868,11 +876,22 @@ class A8Client:
             raise Exception(f"获取模板列表失败: {e}")
 
     def test_connection(self, username: str, password: str) -> str:
-        """测试 A8 连接"""
+        """测试 A8 连接，验证登录和 URL 是否可用"""
         try:
             cookie = self._login(username, password)
+            test_url = f"{self.a8_url}/seeyon/main.do?method=main"
+            resp = self._request("GET", test_url, cookie, timeout=15)
+            if resp.status_code != 200:
+                raise Exception(
+                    f"A8 服务 URL 不可用（状态码: {resp.status_code}），"
+                    f"请检查 URL 末尾是否包含多余的斜杠"
+                )
             return cookie
+        except requests.ConnectionError:
+            raise Exception("A8 连接测试失败: 无法连接到 A8 服务器，请检查 URL 是否正确")
         except Exception as e:
+            if "A8 连接测试失败" in str(e):
+                raise
             raise Exception(f"A8 连接测试失败: {e}")
 
     def send_report_cap4(
