@@ -10,6 +10,7 @@ venv/
 *.egg-info/
 dist/
 build/
+*.spec
 
 # Node
 node_modules/
@@ -34,9 +35,24 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 
-# Electron
+# Electron / Build output
 dist/
 out/
+dist-new-*/
+temp-asar/
 
 # Logs
 *.log
+
+# Backend data directory
+backend/data/
+backend-data/
+
+# AI config / IDE settings
+.claude/
+.opencode/
+.trae/
+
+# Temp / generated files
+*.mjs
+*.timestamp-*

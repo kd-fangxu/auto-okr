@@ -1,1 +1,45 @@
-/node_modules
+
+
+# 依赖目录
+/node_modules          # 存放 npm/yarn 安装的第三方依赖，体积大且可通过 package-lock.json/yarn.lock 重新安装，无需纳入版本控制。
+/dist                  # 构建输出目录，存放打包后的文件，每次构建都会重新生成，无需纳入版本控制。
+
+# 环境变量
+.env                   # 本地环境变量文件，可能包含敏感信息（如 API 密钥、数据库密码），不应提交到公共仓库。
+.env.local
+.env.*.local
+
+# 日志文件
+*.log                  # 各类日志文件，如 npm-debug.log、yarn-error.log 等。
+logs/
+*.log.*
+
+# 运行时缓存
+.cache/
+.parcel-cache/
+.next/
+
+# IDE / 编辑器配置
+.vscode/               # VS Code 本地配置，可能包含个人插件、调试配置等。
+.idea/                 # JetBrains 系列 IDE 配置。
+*.swp                  # Vim 临时文件。
+*.swo
+.DS_Store              # macOS 系统生成的隐藏文件，记录文件夹显示属性。
+Thumbs.db              # Windows 图片缓存文件。
+
+# 测试覆盖率
+coverage/
+*.lcov
+.nyc_output/
+
+# 临时文件
+*.tmp
+*.temp
+*.bak
+*.pid
+*.seed
+*.tgz
+
+# 其他
+*.tgz                  # 打包压缩文件，如 npm pack 生成的包。
+*.tar.gz
