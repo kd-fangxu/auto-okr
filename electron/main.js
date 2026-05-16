@@ -1,8 +1,9 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray } = require('electron')
+const { app, BrowserWindow, ipcMain, Menu, Tray, dialog } = require('electron')
 const path = require('path')
 const { spawn } = require('child_process')
 const http = require('http')
 const { McpServiceManager } = require('./mcp-manager.js')
+const { autoUpdater } = require('electron-updater')
 
 let mainWindow
 let tray
@@ -275,26 +276,36 @@ function startBackend() {
   // 用户数据目录
   const userDataPath = app.getPath('userData')
   const dataDir = path.join(userDataPath, 'data')
+  const backendDir = path.join(process.resourcesPath, 'backend')
 
   if (process.env.NODE_ENV === 'development') {
+    // 开发模式：使用系统 Python
     backendExecutable = 'python'
     backendArgs = [
-      '-m', 'uvicorn', 'app.main:app',
+      path.join(__dirname, '../backend/run_backend.py'),
       '--host', '0.0.0.0',
       '--port', String(backendPort),
-      '--', '--data-dir', dataDir
+      '--data-dir', dataDir
     ]
     backendCwd = path.join(__dirname, '../backend')
+    console.log(`[Backend] Using system Python (dev mode)`)
   } else {
-    // 生产模式：根据平台选择可执行文件
-    const isWin = process.platform === 'win32'
-    const backendName = isWin ? 'auto-okr-backend.exe' : 'auto-okr-backend'
-    backendExecutable = path.join(process.resourcesPath, 'backend', backendName)
-    backendArgs = ['--port', String(backendPort), '--data-dir', dataDir]
-    backendCwd = path.join(process.resourcesPath, 'backend')
+    // 生产模式：只使用嵌入式 Python
+    const embeddedPython = path.join(backendDir, 'python39', 'python.exe')
+    const runBackendScript = path.join(backendDir, 'run_backend.py')
+
+    if (require('fs').existsSync(embeddedPython)) {
+      console.log(`[Backend] Using embedded Python: ${embeddedPython}`)
+      backendExecutable = embeddedPython
+      backendArgs = [runBackendScript, '--port', String(backendPort), '--data-dir', dataDir]
+      backendCwd = backendDir
+    } else {
+      console.error('[Backend] Embedded Python not found!')
+    }
   }
 
-  console.log(`Data directory: ${dataDir}`)
+  console.log(`[Backend] Data directory: ${dataDir}`)
+  console.log(`[Backend] Starting: ${backendExecutable} ${backendArgs.join(' ')}`)
 
   backendProcess = spawn(backendExecutable, backendArgs, {
     cwd: backendCwd,
@@ -311,6 +322,26 @@ function startBackend() {
 
   backendProcess.on('close', (code) => {
     console.log(`Backend process exited with code ${code}`)
+  })
+}
+
+// 请求单实例锁定
+const gotTheLock = app.requestSingleInstanceLock()
+
+if (!gotTheLock) {
+  // 已经有实例在运行，退出
+  app.quit()
+} else {
+  // 当前是第一个实例，监听第二个实例的启动
+  app.on('second-instance', (event, commandLine, workingDirectory) => {
+    // 当第二个实例启动时，聚焦到主窗口
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore()
+      }
+      mainWindow.show()
+      mainWindow.focus()
+    }
   })
 }
 
@@ -334,7 +365,34 @@ app.whenReady().then(async () => {
   } catch (error) {
     console.error('Backend startup failed:', error)
   }
-  
+
+  // 自动更新配置
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = true
+
+  // 检查更新
+  autoUpdater.checkForUpdatesAndNotify()
+
+  // 监听更新事件
+  autoUpdater.on('update-available', (info) => {
+    console.log(`发现新版本 ${info.version}，正在下载...`)
+    dialog.showMessageBox({
+      type: 'info',
+      title: '发现新版本',
+      message: `新版本 ${info.version} 已下载完成，将在重启后安装`,
+      buttons: ['确定']
+    })
+  })
+
+  autoUpdater.on('update-downloaded', (info) => {
+    console.log(`版本 ${info.version} 下载完成`)
+    autoUpdater.quitAndInstall()
+  })
+
+  autoUpdater.on('error', (err) => {
+    console.error('自动更新错误:', err)
+  })
+
   // 初始化 MCP 管理器
   mcpManager = new McpServiceManager(app)
   await mcpManager.initialize()

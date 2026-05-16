@@ -41,6 +41,15 @@ out/
 dist-new-*/
 temp-asar/
 
+# Embedded Python (huge, generated at build time)
+backend/python39/
+
+# PyInstaller spec files
+backend/*.spec
+
+# A8 documentation (project-specific, not needed in repo)
+doc/a8/
+
 # Logs
 *.log
 

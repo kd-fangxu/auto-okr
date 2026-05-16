@@ -13,8 +13,9 @@
     "build": "npm run build:frontend && npm run build:electron",
     "build:frontend": "cd frontend && npm run build",
     "build:electron": "electron-builder --win --mac",
-    "build:win": "npm run build:frontend && electron-builder --win",
+    "build:win": "npm run build:frontend && npm run prepare:python && electron-builder --win",
     "build:mac": "npm run build:frontend && electron-builder --mac",
+    "prepare:python": "node scripts/prepare-embedded-python.js",
     "install:all": "npm install && cd backend && pip3 install -r requirements.txt && cd ../frontend && npm install"
   },
   "build": {
@@ -30,10 +31,14 @@
     ],
     "extraResources": [
       {
-        "from": "backend/dist/auto-okr-backend.exe",
-        "to": "backend/auto-okr-backend.exe",
+        "from": "backend",
+        "to": "backend",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/dist/**",
+          "!**/__pycache__/**",
+          "!**/build/**",
+          "!**/*.spec"
         ]
       },
       {
@@ -81,12 +86,22 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Auto-OKR",
       "include": "build/installer.nsh"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kd-fangxu",
+        "repo": "auto-okr"
+      }
+    ]
   },
   "devDependencies": {
     "concurrently": "^8.2.2",
     "electron": "^28.1.0",
     "electron-builder": "^24.9.1",
     "wait-on": "^7.2.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.3"
   }
 }
