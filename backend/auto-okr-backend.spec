@@ -38,11 +38,15 @@ tmp_ret = collect_all('bs4')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('py_mini_racer')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('fastapi')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('starlette')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
-    ['app\\main.py'],
-    pathex=[],
+    ['run_backend.py'],
+    pathex=['D:\\Program Files\\Python314\\Lib', 'D:\\Program Files\\Python314\\Lib\\site-packages', 'D:\\Program Files\\Python314\\Lib\\site-packages\\PyInstaller'],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
